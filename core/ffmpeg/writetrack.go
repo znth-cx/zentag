@@ -76,6 +76,15 @@ func buildArgs(opts WriteOpts) (args []string, cleanup func(), err error) {
 		args = append(args, metadataArgs(opts.Metadata)...)
 	}
 
+	// .m4b outputs: force the mp4 muxer with the M4B brand. ffmpeg picks
+	// the ipod muxer from the .m4b extension, and ipod cannot hold E-AC-3
+	// (Dolby Digital Plus / Atmos) streams, so the write fails with
+	// "Could not find tag for codec eac3 in stream #0". The mp4 muxer
+	// keeps the stream as-is and the result still passes `zentag check`.
+	if strings.EqualFold(filepath.Ext(opts.OutputPath), ".m4b") {
+		args = append(args, "-f", "mp4", "-brand", "M4B ")
+	}
+
 	args = append(args, opts.OutputPath)
 
 	return args, cleanup, nil

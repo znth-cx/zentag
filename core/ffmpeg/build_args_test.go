@@ -59,6 +59,8 @@ func TestBuildArgs_M4BWithChapters(t *testing.T) {
 		"-map", "0:a",
 		"-map_metadata", "1",
 		"-c", "copy",
+		// .m4b forces the mp4 muxer (see TestBuildArgs_M4BForcesMp4Muxer).
+		"-f", "mp4", "-brand", "M4B ",
 	}
 	for i, w := range wantRest {
 		if rest[i] != w {
@@ -189,5 +191,58 @@ func TestBuildArgs_NoStreamLanguageArgWhenUnset(t *testing.T) {
 		if a == "-metadata:s:a:0" {
 			t.Errorf("unexpected -metadata:s:a:0 arg when Language is unset, got %q", args)
 		}
+	}
+}
+
+// TestBuildArgs_M4BForcesMp4Muxer covers #25: an E-AC-3 (Dolby Digital
+// Plus / Atmos) .m4b fails at the write step when ffmpeg picks the ipod
+// muxer from the extension ("Could not find tag for codec eac3 in stream
+// #0, codec not currently supported in container"). Forcing the mp4 muxer
+// with the M4B brand keeps the stream as-is. Non-.m4b outputs must not
+// get the override.
+func TestBuildArgs_M4BForcesMp4Muxer(t *testing.T) {
+	meta := &metadata.Metadata{Title: "Atmos Book"}
+	track := metadata.Track{Path: "in.m4b"}
+	opts := WriteOpts{
+		InputPath:  "in.m4b",
+		OutputPath: "out.m4b",
+		Metadata:   meta,
+		Track:      track,
+	}
+
+	args, cleanup, err := buildArgs(opts)
+	if err != nil {
+		t.Fatalf("buildArgs() error = %v", err)
+	}
+	defer cleanup()
+
+	// The override must sit right before the output path.
+	if n := len(args); n < 5 || args[n-5] != "-f" || args[n-4] != "mp4" ||
+		args[n-3] != "-brand" || args[n-2] != "M4B " || args[n-1] != "out.m4b" {
+		t.Errorf("expected -f mp4 -brand \"M4B \" before output path, got args = %q", args)
+	}
+}
+
+func TestBuildArgs_NonM4BHasNoMuxerOverride(t *testing.T) {
+	for _, out := range []string{"out.mp3", "out.flac", "out.m4a"} {
+		meta := &metadata.Metadata{Title: "Some Book"}
+		track := metadata.Track{Path: "in.mp3"}
+		opts := WriteOpts{
+			InputPath:  "in.mp3",
+			OutputPath: out,
+			Metadata:   meta,
+			Track:      track,
+		}
+
+		args, cleanup, err := buildArgs(opts)
+		if err != nil {
+			t.Fatalf("buildArgs() error = %v", err)
+		}
+		for i, a := range args {
+			if a == "-f" {
+				t.Errorf("output %q: unexpected -f override in args = %q (at %d)", out, args, i)
+			}
+		}
+		cleanup()
 	}
 }
