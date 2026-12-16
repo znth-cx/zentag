@@ -1,0 +1,134 @@
+{
+  "E1": [
+    "cover_size/trumpable",
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E11": [
+    "m4b_split_file/trumpable",
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E12": [
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E13": [
+    "cover_placement/trumpable",
+    "cover_quality/warn",
+    "lossy_container/upgradable",
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E14": [
+    "lossy_container/upgradable",
+    "naming/trumpable",
+    "source/trumpable",
+    "tag_location/trumpable"
+  ],
+  "E15": [
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E16": [
+    "flac_md5/trumpable",
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E17": [
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E18": [
+    "cover/trumpable",
+    "cover_placement/trumpable",
+    "lossy_container/upgradable",
+    "not_in_directory/warn",
+    "source/trumpable"
+  ],
+  "E19": [
+    "naming/trumpable",
+    "source/trumpable",
+    "title_case/trumpable",
+    "title_has_subtitle/warn"
+  ],
+  "E2": [
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E20": [
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E21": [
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E22": [
+    "extra_files/trumpable",
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E23": [
+    "chapters_qt_missing/trumpable",
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E24": [
+    "chapters/warn",
+    "language/trumpable",
+    "legacy_tags/warn",
+    "naming/trumpable",
+    "source/trumpable",
+    "tag_location/trumpable",
+    "tag_visibility/trumpable"
+  ],
+  "E3": [
+    "chapters/warn",
+    "cover/trumpable",
+    "cover_placement/trumpable",
+    "format_specific_tags/trumpable",
+    "naming/trumpable",
+    "primary_keys/trumpable",
+    "source/trumpable"
+  ],
+  "E4": [
+    "cover/trumpable",
+    "cover_placement/trumpable",
+    "format_specific_tags/trumpable",
+    "primary_keys/trumpable",
+    "required_tags/trumpable",
+    "source/trumpable"
+  ],
+  "E5": [
+    "chapters/warn",
+    "cover/trumpable",
+    "cover_placement/trumpable",
+    "format_specific_tags/trumpable",
+    "naming/trumpable",
+    "primary_keys/trumpable",
+    "source/trumpable"
+  ],
+  "E6": [
+    "bitrate/upgradable",
+    "chapters/warn",
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E7": [
+    "chapters_qt_missing/trumpable",
+    "dolby_not_atmos/prohibited",
+    "naming/trumpable",
+    "source/trumpable"
+  ],
+  "E8": [
+    "chapters/warn",
+    "cover/trumpable",
+    "cover_placement/trumpable",
+    "dolby_not_atmos/prohibited",
+    "format_specific_tags/trumpable",
+    "naming/trumpable",
+    "primary_keys/trumpable",
+    "source/trumpable"
+  ]
+}

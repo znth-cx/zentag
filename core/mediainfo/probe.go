@@ -2,7 +2,6 @@ package mediainfo
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -15,100 +14,12 @@ type TechnicalInfo struct {
 	Codec     string
 	Profile   string
 	Bitrate   int // kbps
-}
-
-// mediainfoTrack represents one track from mediainfo JSON output.
-type mediainfoTrack struct {
-	Type           string `json:"@type"`
-	Format         string `json:"Format"`
-	Profile        string `json:"Format_Profile"`
-	BitRate        string `json:"BitRate"`
-	BitRateNominal string `json:"BitRate_Nominal"`
-	StreamSize     string `json:"StreamSize"`
-	Duration       string `json:"Duration"`
-	Title          string `json:"Title"`
-	Genre          string `json:"Genre"`
-	Language       string `json:"Language"`
-	// Comment is a named General field (©cmt atom), not in Extra. Fallback needed for description round-trip.
-	Comment string   `json:"Comment"`
-	Extra   extraMap `json:"extra"`
-}
-
-// extraMap decodes mediainfo's "extra" object, coercing array values (a
-// repeated atom emits an array) to strings so lookups stay simple.
-type extraMap map[string]string
-
-func (m *extraMap) UnmarshalJSON(b []byte) error {
-	raw := map[string]json.RawMessage{}
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
-	}
-	out := make(map[string]string, len(raw))
-	for k, v := range raw {
-		out[k] = coerceExtraValue(v)
-	}
-	*m = out
-	return nil
-}
-
-// coerceExtraValue renders an extra value as a string; arrays are deduped
-// and joined with ";", non-strings fall back to raw JSON unquoted.
-func coerceExtraValue(v json.RawMessage) string {
-	var s string
-	if json.Unmarshal(v, &s) == nil {
-		return s
-	}
-	var arr []string
-	if json.Unmarshal(v, &arr) == nil {
-		seen := make(map[string]bool, len(arr))
-		var uniq []string
-		for _, a := range arr {
-			if !seen[a] {
-				seen[a] = true
-				uniq = append(uniq, a)
-			}
-		}
-		return strings.Join(uniq, ";")
-	}
-	return strings.Trim(string(v), `"`)
-}
-
-type mediainfoOutput struct {
-	Media struct {
-		Track []mediainfoTrack `json:"track"`
-	} `json:"media"`
-}
-
-func (w *Wrapper) runAndFindTracks(ctx context.Context, path string) (general, audio *mediainfoTrack, err error) {
-	out, err := w.Runner.Run(ctx, w.BinPath, []string{"--Output=JSON", path})
-	if err != nil {
-		slog.ErrorContext(ctx, "mediainfo run failed", "path", path, "error", err, "output", string(out))
-		return nil, nil, fmt.Errorf("mediainfo %q: %w", path, err)
-	}
-
-	var parsed mediainfoOutput
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		slog.ErrorContext(ctx, "mediainfo output parse failed", "path", path, "error", err)
-		return nil, nil, fmt.Errorf("mediainfo %q: parse JSON: %w", path, err)
-	}
-
-	for i := range parsed.Media.Track {
-		t := &parsed.Media.Track[i]
-		switch t.Type {
-		case "General":
-			general = t
-		case "Audio":
-			audio = t
-		}
-	}
-	if general == nil {
-		return nil, nil, fmt.Errorf("mediainfo %q: no General track in output", path)
-	}
-	if audio == nil {
-		return nil, nil, fmt.Errorf("mediainfo %q: no Audio track in output", path)
-	}
-
-	return general, audio, nil
+	// DurationMs is the Audio track duration; 0 = unknown. AudioBytes is its StreamSize (sample data only); 0 = unknown.
+	DurationMs int64
+	AudioBytes int64
+	// Atmos is MediaInfo's bitstream finding of Dolby Atmos: E-AC-3 with JOC objects, or TrueHD with Atmos. It does not depend
+	// on the dec3 flag, so a file whose dec3 lacks the flag is still Atmos here.
+	Atmos bool
 }
 
 // Dump runs mediainfo against path with no special output flags and
@@ -117,7 +28,7 @@ func (w *Wrapper) runAndFindTracks(ctx context.Context, path string) (general, a
 func (w *Wrapper) Dump(ctx context.Context, path string) (string, error) {
 	slog.DebugContext(ctx, "mediainfo dump starting", "path", path)
 
-	out, err := w.Runner.Run(ctx, w.BinPath, []string{path})
+	out, err := w.Runner.Run(ctx, w.BinPath, []string{cliPath(path)})
 	if err != nil {
 		slog.ErrorContext(ctx, "mediainfo dump failed", "path", path, "error", err, "output", string(out))
 		return "", fmt.Errorf("mediainfo dump %q: %w", path, err)
@@ -127,29 +38,17 @@ func (w *Wrapper) Dump(ctx context.Context, path string) (string, error) {
 	return string(out), nil
 }
 
-// Probe queries mediainfo for container, codec, and bitrate.
+// Probe queries mediainfo for container, codec, bitrate, duration and audio stream size.
 func (w *Wrapper) Probe(ctx context.Context, path string) (TechnicalInfo, error) {
 	slog.DebugContext(ctx, "mediainfo probe starting", "path", path)
 
-	general, audio, err := w.runAndFindTracks(ctx, path)
+	r, err := w.Inspect(ctx, path)
 	if err != nil {
 		return TechnicalInfo{}, fmt.Errorf("mediainfo probe: %w", err)
 	}
-
-	// BitRate absent on VBR encodes; fall back to nominal, then stream size/duration, else 0.
-	bitrateBps := parseBitrateBps(audio.BitRate, audio.BitRateNominal)
-	if bitrateBps == 0 {
-		bitrateBps = bitrateFromStreamSize(audio.StreamSize, audio.Duration)
-	}
-	if bitrateBps == 0 {
+	info := r.Technical()
+	if info.Bitrate == 0 {
 		slog.WarnContext(ctx, "mediainfo probe: no bitrate reported, defaulting to 0", "path", path)
-	}
-
-	info := TechnicalInfo{
-		Container: general.Format,
-		Codec:     audio.Format,
-		Profile:   audio.Profile,
-		Bitrate:   (bitrateBps + 500) / 1000,
 	}
 	slog.DebugContext(ctx, "mediainfo probe succeeded", "path", path, "info", info)
 	return info, nil

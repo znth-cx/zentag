@@ -61,7 +61,8 @@ func TestCheckExtraFiles(t *testing.T) {
 				}
 				return os.WriteFile(filepath.Join(dir, "back.jpg"), []byte("test"), 0644)
 			},
-			wantViolLen: 0,
+			wantViolLen: 1,
+			wantMsg:     "unexpected file",
 		},
 		{
 			name: "M4B directory with extra .m4a file",
@@ -151,7 +152,8 @@ func TestCheckExtraFiles(t *testing.T) {
 				}
 				return os.WriteFile(filepath.Join(dir, ".hidden.txt"), []byte("test"), 0644)
 			},
-			wantViolLen: 0,
+			wantViolLen: 1,
+			wantMsg:     "unexpected file",
 		},
 		{
 			name: "Directory with session file",
@@ -201,7 +203,8 @@ func TestCheckExtraFiles(t *testing.T) {
 				}
 				return os.WriteFile(filepath.Join(dir, "metadata.json"), []byte("test"), 0644)
 			},
-			wantViolLen: 0,
+			wantViolLen: 1,
+			wantMsg:     "unexpected file",
 		},
 		{
 			name: "Directory with uppercase METADATA.JSON",
@@ -217,7 +220,8 @@ func TestCheckExtraFiles(t *testing.T) {
 				}
 				return os.WriteFile(filepath.Join(dir, "METADATA.JSON"), []byte("test"), 0644)
 			},
-			wantViolLen: 0,
+			wantViolLen: 1,
+			wantMsg:     "unexpected file",
 		},
 		{
 			name: "Directory with .m3u playlist",
@@ -307,5 +311,18 @@ func TestCheckExtraFiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCheckExtraFiles_OwnM4ATrackIsNotExtra: an item whose own track is book.m4a is not flagged as an extra file.
+func TestCheckExtraFiles_OwnM4ATrackIsNotExtra(t *testing.T) {
+	dir := t.TempDir()
+	track := filepath.Join(dir, "book.m4a")
+	if err := os.WriteFile(track, []byte("test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	meta := &metadata.Metadata{OriginalPath: dir, Tracks: []metadata.Track{{Container: "M4B", Path: track}}}
+	if got := CheckExtraFiles(context.Background(), meta); len(got) != 0 {
+		t.Fatalf("CheckExtraFiles() = %v, want none", got)
 	}
 }

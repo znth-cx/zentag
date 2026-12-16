@@ -1,0 +1,76 @@
+{
+  "_doc": "RULES-tagged fixtures written by non-zentag tools, copied into a correctly named directory, must pass `check` with no false violations. The fixtures are not fully compliant, so the legitimately expected findings are listed under must: none of them has a cover (CV0), all have mdhd language 'und' (language is missing per RULES §4), M1f (ffmpeg) cannot write iTunes freeforms so it has no ISBN/ASIN, and AtomicParsley silently dropped SERIES-PART from M1a. The directory name uses the fixture's own tags with the language token ENG; 62kbps is the average bitrate (audio StreamSize 3875 B * 8 / 0.5 s). Rule and field accept '|' alternatives where more than one rule may report the same problem.",
+  "fixtures": [
+    {
+      "fixture": "C1-L1-Z1-M1m.m4b",
+      "writer": "mutagen (TAGLIB_TESTING fixtures/generate.py m1_variant 'm')",
+      "dir": "M1 Author - M1 Title (2019) ENG {M1 Narrator} [WEB] M4B AAC 62kbps",
+      "expect": {
+        "no_fixable": true,
+        "must": [
+          {"rule": "cover", "why": "fixture has no covr atom (CV0)"},
+          {"rule": "language|required_tags|format_specific_tags", "field": "language", "why": "mdhd is 'und' and there is no other RULES language location"}
+        ],
+        "allow": [
+          {"rule": "cover_placement|format_specific_tags|required_tags", "field": "covr|cover", "why": "same missing cover, reported by another rule"}
+        ],
+        "must_not": [
+          {"rule": "required_tags|format_specific_tags|tag_location|tag_visibility", "field": "author|.ART|©ART|narrator|.wrt|©wrt|title|.nam|©nam|year|.day|©day", "why": "§3.1: ©ART/©wrt/©nam/©day are present and visible in MediaInfo (Performer/Composer/Title/Recorded_Date)"},
+          {"rule": "primary_keys", "why": "ISBN 9780306406157 and ASIN B00M1ASINX freeforms are present (MediaInfo General.ISBN, extra.ASIN)"},
+          {"rule": "required_tags|format_specific_tags|tag_location|tag_visibility", "field": "series|series-part|series_part|isbn|asin", "why": "SERIES/SERIES-PART/ISBN/ASIN freeforms are present"},
+          {"rule": "naming", "severity": "trumpable", "why": "the directory and file are named per RULES §3 from the fixture's own tags"},
+          {"rule": "codec_token|bitrate|lossy_container|mixed_format|m4b_split_file|not_in_directory|extra_files", "why": "single AAC M4B at 62 kbps inside a correctly named directory"},
+          {"rule": "legacy_tags|advertisement|multi_value_atoms|tag_separator_format", "why": "no zentag freeforms; ©too 'Lavf60.20.100' is an encoder string, not an ad; one data child per atom"}
+        ]
+      }
+    },
+    {
+      "fixture": "C1-L1-Z1-M1a.m4b",
+      "writer": "AtomicParsley (TAGLIB_TESTING fixtures/generate.py m1_variant 'a'); moov at head",
+      "dir": "M1 Author - M1 Title (2019) ENG {M1 Narrator} [WEB] M4B AAC 62kbps",
+      "expect": {
+        "no_fixable": true,
+        "must": [
+          {"rule": "cover", "why": "fixture has no covr atom (CV0)"},
+          {"rule": "language|required_tags|format_specific_tags", "field": "language", "why": "mdhd is 'und'"},
+          {"rule": "required_tags|format_specific_tags|tag_location", "field": "series-part|series_part|series part", "why": "AtomicParsley did not write ----:com.apple.iTunes:SERIES-PART although SERIES is set; RULES §4 requires it for a series"}
+        ],
+        "allow": [
+          {"rule": "cover_placement|format_specific_tags|required_tags", "field": "covr|cover", "why": "same missing cover, reported by another rule"}
+        ],
+        "must_not": [
+          {"rule": "required_tags|format_specific_tags|tag_location|tag_visibility", "field": "author|.ART|©ART|narrator|.wrt|©wrt|title|.nam|©nam|year|.day|©day", "why": "§3.1: standard atoms present and visible"},
+          {"rule": "primary_keys", "why": "ISBN and ASIN freeforms are present"},
+          {"rule": "required_tags|format_specific_tags|tag_location|tag_visibility", "field": "isbn|asin", "why": "ISBN/ASIN freeforms are present (SERIES is not listed: the legitimate SERIES-PART finding names the series)"},
+          {"rule": "naming", "severity": "trumpable", "why": "named per RULES §3 from the fixture's own tags"},
+          {"rule": "codec_token|bitrate|lossy_container|mixed_format|m4b_split_file|not_in_directory|extra_files", "why": "single AAC M4B at 62 kbps inside a correctly named directory"},
+          {"rule": "legacy_tags|advertisement|multi_value_atoms|tag_separator_format", "why": "no zentag freeforms; ©too is an encoder string; one data child per atom"}
+        ]
+      }
+    },
+    {
+      "fixture": "C1-L1-Z1-M1f.m4b",
+      "writer": "ffmpeg -metadata (TAGLIB_TESTING fixtures/generate.py m1_variant 'f'): standard atoms only",
+      "dir": "M1 Author - M1 Title (2019) ENG {M1 Narrator} [WEB] M4B AAC 62kbps",
+      "expect": {
+        "no_fixable": true,
+        "must": [
+          {"rule": "cover", "why": "fixture has no covr atom (CV0)"},
+          {"rule": "language|required_tags|format_specific_tags", "field": "language", "why": "mdhd is 'und'"},
+          {"rule": "primary_keys", "why": "ffmpeg cannot write iTunes freeforms without mdta, so neither ISBN nor ASIN exists"}
+        ],
+        "allow": [
+          {"rule": "cover_placement|format_specific_tags|required_tags", "field": "covr|cover", "why": "same missing cover, reported by another rule"},
+          {"rule": "required_tags|format_specific_tags", "field": "isbn|asin", "why": "same missing primary key, reported by another rule"}
+        ],
+        "must_not": [
+          {"rule": "required_tags|format_specific_tags|tag_location|tag_visibility", "field": "author|.ART|©ART|narrator|.wrt|©wrt|title|.nam|©nam|year|.day|©day", "why": "§3.1: standard atoms present and visible"},
+          {"rule": "required_tags|format_specific_tags|tag_location", "field": "series|series-part|series_part", "why": "no SERIES at all: the book is simply not in a series"},
+          {"rule": "naming", "severity": "trumpable", "why": "named per RULES §3 from the fixture's own tags"},
+          {"rule": "codec_token|bitrate|lossy_container|mixed_format|m4b_split_file|not_in_directory|extra_files", "why": "single AAC M4B at 62 kbps inside a correctly named directory"},
+          {"rule": "legacy_tags|advertisement|multi_value_atoms|tag_separator_format", "why": "no zentag freeforms; ©too is an encoder string; one data child per atom"}
+        ]
+      }
+    }
+  ]
+}

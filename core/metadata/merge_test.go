@@ -201,3 +201,33 @@ func TestApplyResolutions_MultipleConflictsResolvedIndependently(t *testing.T) {
 	assert.Equal(t, "User Title", resolved.Title)
 	assert.Equal(t, 2011, resolved.Year)
 }
+
+func TestMerge_FileFactsAndAudnexusInfoCarriedWithoutAliasing(t *testing.T) {
+	file := &Metadata{
+		MetadataOrigin: OriginFileMetadata,
+		Discs:          2,
+		DiscLayout:     DiscLayoutFiles,
+		Provenance:     map[string]FieldSource{FieldAuthor: {Location: "©ART"}},
+		FileTags:       []TagItem{{Key: "©too", Value: "x"}},
+		CoverCount:     2,
+		Tracks:         []Track{{Path: "a", Disc: 1, ChapterKinds: []ChapterSource{ChapterSourceNero}, NeroChapters: []Chapter{{Title: "n"}}}},
+	}
+	ax := &Metadata{MetadataOrigin: OriginAudnexus, Audnexus: &AudnexusInfo{RuntimeMs: 10, Chapters: []Chapter{{Title: "c"}}}}
+
+	merged, conflicts := Merge(context.Background(), ax, file)
+	assert.Empty(t, conflicts)
+	assert.Equal(t, 2, merged.Discs)
+	assert.Equal(t, DiscLayoutFiles, merged.DiscLayout)
+	assert.Equal(t, "©ART", merged.Provenance[FieldAuthor].Location)
+	assert.Equal(t, 2, merged.CoverCount)
+	assert.Equal(t, int64(10), merged.Audnexus.RuntimeMs)
+
+	merged.Tracks[0].NeroChapters[0].Title = "changed"
+	merged.Tracks[0].ChapterKinds[0] = ChapterSourceQT
+	merged.Audnexus.Chapters[0].Title = "changed"
+	merged.Provenance[FieldTitle] = FieldSource{}
+	assert.Equal(t, "n", file.Tracks[0].NeroChapters[0].Title)
+	assert.Equal(t, ChapterSourceNero, file.Tracks[0].ChapterKinds[0])
+	assert.Equal(t, "c", ax.Audnexus.Chapters[0].Title)
+	assert.NotContains(t, file.Provenance, FieldTitle)
+}

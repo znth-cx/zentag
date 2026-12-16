@@ -5,19 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 )
 
-// mediaFile is one resolved file with its part number (0 for single-file).
-type mediaFile struct {
-	Path       string
-	PartNumber int
-}
-
+// mediaExtensions are the audio inputs zentag reads (.m4a/.mp4 audio is accepted and becomes M4B).
 var mediaExtensions = map[string]bool{
 	".m4b":  true,
+	".m4a":  true,
+	".mp4":  true,
 	".mp3":  true,
 	".flac": true,
 }
@@ -114,38 +110,4 @@ func sourceFromName(name string) string {
 		return ""
 	}
 	return m[1]
-}
-
-// resolveMediaFiles resolves path into media files: single file returns PartNumber 0; multi-file requires part numbers for ordering. partNumberRe is nil for default leading-digits or a caller-validated pattern.
-func resolveMediaFiles(path string, info os.FileInfo, partNumberRe *regexp.Regexp) ([]mediaFile, error) {
-	if !info.IsDir() {
-		return []mediaFile{{Path: path, PartNumber: 0}}, nil
-	}
-
-	names, err := mediaFilenames(path)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(names) == 1 {
-		return []mediaFile{{Path: filepath.Join(path, names[0]), PartNumber: 0}}, nil
-	}
-
-	var files []mediaFile
-	seen := make(map[int]string, len(names)) // part number -> filename, for duplicate detection
-	for _, name := range names {
-		part, matchErr := matchPartNumber(name, partNumberRe)
-		if matchErr != nil {
-			return nil, fmt.Errorf("gather %q: %w", path, &PartNumberError{File: name, Err: matchErr})
-		}
-		if prev, ok := seen[part]; ok {
-			return nil, fmt.Errorf("gather %q: duplicate part number %d: %q and %q", path, part, prev, name)
-		}
-		seen[part] = name
-		files = append(files, mediaFile{Path: filepath.Join(path, name), PartNumber: part})
-	}
-
-	sort.Slice(files, func(i, j int) bool { return files[i].PartNumber < files[j].PartNumber })
-
-	return files, nil
 }

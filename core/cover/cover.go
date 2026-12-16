@@ -17,10 +17,22 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-// MaxBytes is RULES.md §8's hard cap: covers must be under 3MB.
-const MaxBytes = 3 * 1024 * 1024
+// RULES §8 "3MB" means 3 MiB. A cover above 3 MiB is trumpable; anything at or below passes.
+const (
+	// TrumpableBytes is the RULES limit: a cover above 3 MiB (3,145,728 bytes) is trumpable.
+	TrumpableBytes = 3 << 20
+	// ProduceMaxBytes caps every cover zentag writes; it is the RULES limit itself.
+	ProduceMaxBytes = TrumpableBytes
+	// MinDimension is the shortest edge (px) below which check warns about cover quality; covers are never upscaled.
+	MinDimension = 500
+)
 
-// Validate reports whether img is JPEG/PNG under MaxBytes (RULES.md §8).
+// MaxBytes is the cap Validate and Resize enforce.
+//
+// Deprecated: use ProduceMaxBytes (writing) or TrumpableBytes (check); MaxBytes equals ProduceMaxBytes.
+const MaxBytes = ProduceMaxBytes
+
+// Validate reports whether img is JPEG/PNG of at most ProduceMaxBytes, i.e. fit to write as-is (RULES.md §8).
 func Validate(ctx context.Context, img []byte) (ok bool, reason string) {
 	_, format, err := image.DecodeConfig(bytes.NewReader(img))
 

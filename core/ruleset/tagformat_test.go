@@ -3,173 +3,80 @@ package ruleset
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/znth-cx/zentag/core/metadata"
 )
 
-func TestCheckTagSeparators(t *testing.T) {
-	tests := []struct {
-		name        string
-		container   string
-		author      []string
-		narrator    []string
-		genre       []string
-		publisher   []string
-		series      []metadata.SeriesEntry
-		wantViolLen int
-		wantMsg     string
-	}{
-		{
-			name:        "Valid single value",
-			container:   "M4B",
-			author:      []string{"Author Name"},
-			narrator:    []string{"Narrator Name"},
-			genre:       []string{"Fiction"},
-			publisher:   []string{"Publisher"},
-			series:      []metadata.SeriesEntry{{Name: "Series Name", Part: "1"}},
-			wantViolLen: 0,
-		},
-		{
-			name:        "Unescaped semicolon in single value",
-			container:   "M4B",
-			author:      []string{"Author;One"},
-			wantViolLen: 1,
-			wantMsg:     "unescaped semicolon",
-		},
-		{
-			name:        "Unescaped backslash",
-			container:   "M4B",
-			author:      []string{"Author\\Test"},
-			wantViolLen: 1,
-			wantMsg:     "unescaped backslash",
-		},
-		{
-			name:        "Backslash at end of string",
-			container:   "M4B",
-			author:      []string{"Author\\"},
-			wantViolLen: 1,
-			wantMsg:     "backslash at end",
-		},
-		{
-			name:        "Multiple violations in one field",
-			container:   "M4B",
-			author:      []string{"Author\\Test;Another"},
-			wantViolLen: 2,
-		},
-		{
-			name:        "Violations in multiple fields",
-			container:   "M4B",
-			author:      []string{"Author\\Test"},
-			narrator:    []string{"Narrator;One"},
-			genre:       []string{"Fiction\\Adventure"},
-			wantViolLen: 3,
-		},
-		{
-			name:        "Unknown container type",
-			container:   "UNKNOWN",
-			author:      []string{"Author\\Test"},
-			wantViolLen: 0,
-		},
-		{
-			name:        "Empty multi-value field",
-			container:   "M4B",
-			author:      []string{""},
-			wantViolLen: 0,
-		},
-		{
-			name:        "Empty slices are fine",
-			container:   "M4B",
-			author:      []string{},
-			narrator:    []string{},
-			genre:       []string{},
-			publisher:   []string{},
-			wantViolLen: 0,
-		},
-		{
-			name:        "Valid MP3 format",
-			container:   "MP3",
-			author:      []string{"Author One;Author Two"},
-			wantViolLen: 1,
-			wantMsg:     "unescaped semicolon",
-		},
-		{
-			name:        "Valid FLAC format",
-			container:   "FLAC",
-			author:      []string{"Author One;Author Two"},
-			wantViolLen: 1,
-			wantMsg:     "unescaped semicolon",
-		},
-		{
-			name:        "Multiple array elements with violations",
-			container:   "M4B",
-			author:      []string{"Author One", "Author;Two", "Author\\Three"},
-			wantViolLen: 2,
-		},
-		{
-			name:        "Series field with violations",
-			container:   "M4B",
-			series:      []metadata.SeriesEntry{{Name: "Series;One", Part: "1"}},
-			wantViolLen: 1,
-			wantMsg:     "unescaped semicolon",
-		},
+// TestCheckTagSeparators_DecodedValuesNeverFlagged: a correctly escaped "\;" in a name decodes to ";", which must not be flagged
+// as an unescaped semicolon (--author "Jane Doe; Jr"). Without provenance the JoinTags form is checked, which is valid.
+func TestCheckTagSeparators_DecodedValuesNeverFlagged(t *testing.T) {
+	for _, format := range []string{"M4B", "MP3", "FLAC"} {
+		meta := &metadata.Metadata{
+			Tracks:    []metadata.Track{{Container: format}},
+			Author:    []string{"Jane Doe; Jr", `Back\Slash`},
+			Narrator:  []string{"Narrator;One"},
+			Genre:     []string{`Fiction\`},
+			Publisher: []string{"P"},
+			Series:    []metadata.SeriesEntry{{Name: "Series;One", Part: "1"}},
+		}
+		assert.Empty(t, CheckTagSeparators(meta), format)
 	}
+}
 
+func TestCheckTagSeparators_RawProvenance(t *testing.T) {
+	tests := []struct {
+		name  string
+		raw   string
+		want  int
+		sev   Severity
+		inMsg string
+	}{
+		{"single value", "Author Name", 0, "", ""},
+		{"two values", "Author One;Author Two", 0, "", ""},
+		{"escaped semicolon", `Jane Doe\; Jr;John Roe`, 0, "", ""},
+		{"escaped backslash", `Back\\Slash`, 0, "", ""},
+		{"escaped backslash before separator", `A\\;B`, 0, "", ""},
+		{"unescaped backslash", `Author\Test`, 1, SeverityTrumpable, "unescaped backslash before 'T'"},
+		{"backslash at end", `Author\`, 1, SeverityTrumpable, "backslash at end"},
+		{"two bad escapes", `A\x;B\y`, 2, SeverityTrumpable, "unescaped backslash"},
+		{"empty value", "A;;B", 1, SeverityTrumpable, "empty value"},
+		{"trailing separator", "A;", 1, SeverityTrumpable, "empty value"},
+		{"spaces around separator", "A; B", 1, SeverityWarn, "spaces around"},
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			meta := &metadata.Metadata{
-				Tracks: []metadata.Track{
-					{Container: tt.container},
-				},
-				Author:    tt.author,
-				Narrator:  tt.narrator,
-				Genre:     tt.genre,
-				Publisher: tt.publisher,
-				Series:    tt.series,
+				Tracks:     []metadata.Track{{Container: "M4B"}},
+				Author:     []string{"decoded value is ignored when raw exists"},
+				Provenance: map[string]metadata.FieldSource{metadata.FieldAuthor: {Location: "©ART", Raw: []string{tt.raw}}},
 			}
-
-			violations := CheckTagSeparators(meta)
-
-			if len(violations) != tt.wantViolLen {
-				t.Errorf("CheckTagSeparators() violations count = %v, want %v", len(violations), tt.wantViolLen)
-				for i, v := range violations {
-					t.Logf("  Violation %d: %s", i, v.Message)
-				}
-			}
-
-			if tt.wantMsg != "" && len(violations) > 0 {
-				found := false
-				for _, v := range violations {
-					if contains(v.Message, tt.wantMsg) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					t.Errorf("CheckTagSeparators() expected violation message to contain %q, got violations:", tt.wantMsg)
-					for i, v := range violations {
-						t.Logf("  Violation %d: %s", i, v.Message)
-					}
-				}
+			got := CheckTagSeparators(meta)
+			require.Len(t, got, tt.want)
+			for _, v := range got {
+				assert.Equal(t, RuleTagSeparatorFormat, v.Rule)
+				assert.Equal(t, tt.sev, v.Severity)
+				assert.Equal(t, metadata.FieldAuthor, v.Field)
+				assert.True(t, v.Fixable)
+				assert.Contains(t, v.Message, tt.inMsg)
 			}
 		})
 	}
 }
 
-func TestCheckTagSeparatorsNil(t *testing.T) {
-	violations := CheckTagSeparators(nil)
-	if violations != nil {
-		t.Errorf("CheckTagSeparators() on nil metadata should return nil, got %v", violations)
-	}
+func TestValidateRawMultiValue(t *testing.T) {
+	assert.Empty(t, ValidateRawMultiValue("genre", ""))
+	assert.Empty(t, ValidateRawMultiValue("genre", metadata.JoinTags([]string{`a;b`, `c\d`, "e"})))
+	got := ValidateRawMultiValue("genre", `Sci\Fi`)
+	require.Len(t, got, 1)
+	assert.Equal(t, "genre", got[0].Field)
 }
 
-func TestCheckTagSeparatorsNoTracks(t *testing.T) {
-	meta := &metadata.Metadata{
-		Tracks: []metadata.Track{},
-		Author: []string{"Author\\Test"},
-	}
-	violations := CheckTagSeparators(meta)
-	if violations != nil {
-		t.Errorf("CheckTagSeparators() on metadata with no tracks should return nil, got %v", violations)
-	}
+func TestCheckTagSeparators_NilAndNoTracks(t *testing.T) {
+	assert.Nil(t, CheckTagSeparators(nil))
+	assert.Nil(t, CheckTagSeparators(&metadata.Metadata{Author: []string{`A\B`}}))
+	assert.Nil(t, CheckTagSeparators(&metadata.Metadata{Tracks: []metadata.Track{{Container: "UNKNOWN"}}}))
 }
 
 func TestParseMultiFieldTag(t *testing.T) {

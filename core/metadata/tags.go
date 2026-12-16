@@ -24,6 +24,21 @@ func SeriesNamesParts(entries []SeriesEntry) (names, parts []string) {
 	return names, parts
 }
 
+// TonePart returns the series part tone (github.com/sandreas/tone) keeps in its own PART tag (M4B
+// "----:com.pilabor.tone:PART", MP3 "TXXX:PART"), "" when absent. It is not RULES' series-part location, so it is never read
+// as the part; transform offers it and check names it in its hint.
+func TonePart(items []TagItem) string {
+	for _, it := range items {
+		switch strings.ToLower(it.Key) {
+		case "----:com.pilabor.tone:part", "txxx:part":
+			if v := strings.TrimSpace(it.Value); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
 // SplitTags is JoinTags's inverse; returns nil for an empty string, so SplitTags(JoinTags(nil)) round-trips to nil.
 func SplitTags(joined string) []string {
 	if joined == "" {

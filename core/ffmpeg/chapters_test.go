@@ -65,9 +65,9 @@ func TestWriteChapterFile(t *testing.T) {
 		{Title: "Chapter One", Start: 0, End: 60 * time.Second},
 	}
 
-	path, cleanup, err := writeChapterFile(chapters)
+	path, cleanup, err := WriteChapterFile(chapters)
 	if err != nil {
-		t.Fatalf("writeChapterFile() error = %v", err)
+		t.Fatalf("WriteChapterFile() error = %v", err)
 	}
 	defer cleanup()
 

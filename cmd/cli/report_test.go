@@ -41,142 +41,90 @@ func TestFormatReport_GroupsBySeverityWorstFirst(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-func TestFormatReport_SkipsEmptySeverityGroups(t *testing.T) {
+func TestFormatReport_FixableAndHint(t *testing.T) {
 	violations := []ruleset.Violation{
-		{Rule: "primary_keys", Severity: ruleset.SeverityTrumpable, Message: "no ISBN or ASIN"},
+		{Rule: "primary_keys", Severity: ruleset.SeverityTrumpable, Message: "no ISBN or ASIN", Hint: "look it up"},
+		{Rule: "naming", Severity: ruleset.SeverityTrumpable, Message: "bad name", Fixable: true},
 	}
 	got, err := formatReport(violations, false)
 	require.NoError(t, err)
-	assert.Equal(t, "TRUMPABLE (1)\n- [primary_keys] no ISBN or ASIN", got)
+	assert.Equal(t, "TRUMPABLE (2)\n- [primary_keys] no ISBN or ASIN\n  Hint: look it up\n- [naming] bad name (zentag transform can fix)", got)
 }
 
-func TestFormatCheckReport_PassedFirstFailedLast(t *testing.T) {
+func TestFormatCheckReport_GroupsBySeverityWithHintsAndFixable(t *testing.T) {
 	violations := []ruleset.Violation{
-		{Rule: "naming", Severity: ruleset.SeverityTrumpable, Message: "bad directory name"},
+		{Rule: "cover_quality", Severity: ruleset.SeverityWarn, Message: "cover is small", Field: "cover"},
+		{Rule: "naming", Severity: ruleset.SeverityTrumpable, Message: "bad directory name", Fixable: true, Hint: "rename it"},
 		{Rule: "primary_keys", Severity: ruleset.SeverityTrumpable, Message: "no ISBN or ASIN"},
+		{Rule: "mixed_format", Severity: ruleset.SeverityProhibited, Message: "mixed"},
 	}
 	got := formatCheckReport(violations)
-	lines := strings.Split(got, "\n")
-
-	require.Contains(t, got, "✗ primary_keys")
-	require.Contains(t, got, "✗ naming")
-	require.Contains(t, got, "no ISBN or ASIN")
-	require.Contains(t, got, "bad directory name")
-
-	// passing lines must precede failing lines
-	firstFail := -1
-	lastPass := -1
-	for i, line := range lines {
-		switch {
-		case strings.HasPrefix(line, "✓"):
-			lastPass = i
-		case strings.HasPrefix(line, "✗"):
-			if firstFail == -1 {
-				firstFail = i
-			}
+	order := []string{"PROHIBITED (1)", "mixed_format: mixed", "TRUMPABLE (2)", "primary_keys: no ISBN or ASIN",
+		"naming: bad directory name (zentag transform can fix)", "Hint: rename it", "WARN (1)", "cover_quality [cover]: cover is small",
+		"no findings", "3 problem(s), 1 fixable by zentag transform; 1 warning(s)"}
+	last := -1
+	for _, s := range order {
+		i := strings.Index(got, s)
+		if assert.GreaterOrEqual(t, i, 0, "missing %q in\n%s", s, got) {
+			assert.Greater(t, i, last, "%q out of order in\n%s", s, got)
+			last = i
 		}
 	}
-	require.NotEqual(t, -1, firstFail)
-	require.NotEqual(t, -1, lastPass)
-	assert.Less(t, lastPass, firstFail)
+	assert.NotContains(t, got, "primary_keys: no ISBN or ASIN (zentag", "only Fixable findings get the note")
 }
 
-func TestFormatCheckReport_WarnOnlyRuleRendersYellowTriangle(t *testing.T) {
-	violations := []ruleset.Violation{
-		{Rule: "audnexus_chapters", Severity: ruleset.SeverityWarn, Message: "audnexus reports 20 chapters, item has 18"},
-	}
-	got := formatCheckReport(violations)
-	assert.Contains(t, got, "⚠ audnexus_chapters")
-	assert.NotContains(t, got, "✗ audnexus_chapters")
-}
-
-func TestFormatCheckReport_MixedSeverityRuleStillFails(t *testing.T) {
-	violations := []ruleset.Violation{
-		{Rule: "chapters", Severity: ruleset.SeverityWarn, Message: "advisory"},
-		{Rule: "chapters", Severity: ruleset.SeverityTrumpable, Message: "real failure"},
-	}
-	got := formatCheckReport(violations)
-	assert.Contains(t, got, "✗ chapters")
-	assert.NotContains(t, got, "⚠ chapters")
-}
-
-func TestFormatCheckReport_AllPassed(t *testing.T) {
+func TestFormatCheckReport_CleanListsEveryRule(t *testing.T) {
 	got := formatCheckReport(nil)
-	for _, rule := range checkRuleOrder {
-		assert.Contains(t, got, "✓ "+rule)
+	for _, rule := range ruleset.RuleIDs {
+		assert.Contains(t, got, rule)
 	}
-	assert.NotContains(t, got, "✗")
+	assert.Contains(t, got, "No rule violations found.")
 }
 
-// TestFormatCheckReport_StrayRuleKeyStillRenders: a rule key not in
-// checkRuleOrder (e.g. a new check added without updating the list) must
-// still appear in output. Regression for the silent-drop bug where check
-// printed "violations found" but showed nothing.
-func TestFormatCheckReport_StrayRuleKeyStillRenders(t *testing.T) {
+// Rules the ruleset does not list (a future check, gather errors) still render, after the known ones.
+func TestFormatCheckReport_UnknownRulesStillShow(t *testing.T) {
 	violations := []ruleset.Violation{
-		{Rule: "some_future_rule", Severity: ruleset.SeverityTrumpable, Message: "future check failed"},
+		{Rule: "zzz_new_rule", Severity: ruleset.SeverityTrumpable, Message: "stray"},
+		{Rule: "naming", Severity: ruleset.SeverityTrumpable, Message: "known"},
+		{Rule: ruleGatherError, Severity: severityError, Message: "cannot read"},
 	}
 	got := formatCheckReport(violations)
-	assert.Contains(t, got, "✗ some_future_rule")
-	assert.Contains(t, got, "future check failed")
+	assert.Less(t, strings.Index(got, "ERROR (1)"), strings.Index(got, "TRUMPABLE (2)"))
+	assert.Less(t, strings.Index(got, "naming: known"), strings.Index(got, "zzz_new_rule: stray"))
 }
 
-// TestFormatCheckReport_StrayWarnOnlyRendersTriangle: stray rules with only
-// SeverityWarn render as advisory (⚠), not hard failure (✗).
-func TestFormatCheckReport_StrayWarnOnlyRendersTriangle(t *testing.T) {
+func TestFormatReport_JSONKeepsV1KeysAndAddsD23(t *testing.T) {
 	violations := []ruleset.Violation{
-		{Rule: "future_advisory", Severity: ruleset.SeverityWarn, Message: "advisory"},
-	}
-	got := formatCheckReport(violations)
-	assert.Contains(t, got, "⚠ future_advisory")
-	assert.NotContains(t, got, "✗ future_advisory")
-}
-
-// TestCheckRuleOrderMatchesRulesetKeys guards future drift: every Rule key
-// the ruleset actually emits must be in checkRuleOrder so the canonical
-// display order applies. If this fails, add the missing key to checkRuleOrder
-// in report.go (and keep it in Validate call order).
-func TestCheckRuleOrderMatchesRulesetKeys(t *testing.T) {
-	// Derived from every Rule: "..." literal in core/ruleset/*.go. A new
-	// check that adds a Rule literal must also add it here.
-	emitted := map[string]struct{}{
-		"primary_keys":           {},
-		"required_tags":          {},
-		"language":               {},
-		"cover":                  {},
-		"cover_placement":        {},
-		"chapters":               {},
-		"audnexus_chapters":      {},
-		"banned_content":         {},
-		"naming":                 {},
-		"source":                 {},
-		"format_specific_tags":   {},
-		"m4b_split_file":         {},
-		"extra_files":            {},
-		"bitrate":                {},
-		"lossy_container":        {},
-		"mixed_format":          {},
-		"flac_md5":               {},
-		"tag_separator_format":   {},
-	}
-	listed := make(map[string]struct{}, len(checkRuleOrder))
-	for _, r := range checkRuleOrder {
-		listed[r] = struct{}{}
-	}
-	for k := range emitted {
-		_, ok := listed[k]
-		assert.True(t, ok, "rule %q emitted by ruleset but missing from checkRuleOrder in report.go", k)
-	}
-}
-
-func TestFormatReport_JSONRoundTrips(t *testing.T) {
-	violations := []ruleset.Violation{
-		{Rule: "primary_keys", Severity: ruleset.SeverityTrumpable, Message: "no ISBN or ASIN"},
+		{Rule: "primary_keys", Severity: ruleset.SeverityTrumpable, Message: "no ISBN or ASIN", Field: "isbn", Fixable: false, Hint: "h"},
 	}
 	got, err := formatReport(violations, true)
 	require.NoError(t, err)
+	var raw []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(got), &raw))
+	require.Len(t, raw, 1)
+	for _, k := range []string{"Rule", "Severity", "Message", "Field", "Fixable", "Hint"} {
+		assert.Contains(t, raw[0], k)
+	}
+}
 
-	var decoded []ruleset.Violation
-	require.NoError(t, json.Unmarshal([]byte(got), &decoded))
-	assert.Equal(t, violations, decoded)
+func TestRenderCheck_Shapes(t *testing.T) {
+	one := []checkReport{{Path: "a", Violations: []ruleset.Violation{{Rule: "naming", Severity: ruleset.SeverityTrumpable}}}}
+	got, err := renderCheck(one, true, false)
+	require.NoError(t, err)
+	var arr []ruleset.Violation
+	require.NoError(t, json.Unmarshal([]byte(got), &arr), "one item: plain array (v1 shape)")
+
+	two := append(one, checkReport{Path: "b", Violations: []ruleset.Violation{}})
+	got, err = renderCheck(two, true, true)
+	require.NoError(t, err)
+	var items []checkReport
+	require.NoError(t, json.Unmarshal([]byte(got), &items))
+	require.Len(t, items, 2)
+	assert.Equal(t, "b", items[1].Path)
+	assert.NotNil(t, items[1].Violations)
+
+	text, err := renderCheck(two, false, true)
+	require.NoError(t, err)
+	assert.Contains(t, text, "a\n")
+	assert.Contains(t, text, "b\n")
 }

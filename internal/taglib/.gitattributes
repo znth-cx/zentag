@@ -1,0 +1,5 @@
+*.wasm binary
+testdata/** binary
+testdata/*.sh text eol=lf
+build/*.sh text eol=lf
+*.md text eol=lf

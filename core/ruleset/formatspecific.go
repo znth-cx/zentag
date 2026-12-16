@@ -4,14 +4,6 @@ import (
 	"github.com/znth-cx/zentag/core/metadata"
 )
 
-// MultiValueTags defines which fields are multi-value for each container format.
-// This infrastructure is used by CheckTagSeparators (Phase 4).
-var MultiValueTags = map[string][]string{
-	"M4B":  {"author", "narrator", "genre", "publisher", "series"},
-	"MP3":  {"author", "narrator", "genre", "publisher", "series"},
-	"FLAC": {"author", "narrator", "genre", "publisher", "series"},
-}
-
 type tagCheck struct {
 	fieldName string
 	tagName   string
@@ -101,13 +93,12 @@ func getCoverTag(container string) (tagName, message string) {
 }
 
 // CheckFormatSpecificTags validates format-specific required tags per RULES.md §4.
-// It dispatches to the appropriate format-specific checker based on the container type.
 func CheckFormatSpecificTags(meta *metadata.Metadata) []Violation {
 	if meta == nil || len(meta.Tracks) == 0 {
 		return nil
 	}
 
-	container := meta.Tracks[0].Container
+	container := formatOf(meta)
 	checks := getTagChecks(container)
 	if checks == nil {
 		return nil
@@ -118,11 +109,7 @@ func CheckFormatSpecificTags(meta *metadata.Metadata) []Violation {
 
 	for _, check := range checks {
 		if missing, msg := check.getter(meta); missing {
-			violations = append(violations, Violation{
-				Rule:     "format_specific_tags",
-				Severity: SeverityTrumpable,
-				Message:  containerPrefix + msg,
-			})
+			violations = append(violations, newViolation(RuleFormatSpecificTags, SeverityTrumpable, containerPrefix+msg).withField(check.fieldName))
 		}
 	}
 
@@ -130,31 +117,19 @@ func CheckFormatSpecificTags(meta *metadata.Metadata) []Violation {
 	if seriesTag != "" && len(meta.Series) > 0 {
 		for _, s := range meta.Series {
 			if s.Part == "" {
-				violations = append(violations, Violation{
-					Rule:     "format_specific_tags",
-					Severity: SeverityTrumpable,
-					Message:  containerPrefix + seriesMsg,
-				})
+				violations = append(violations, newViolation(RuleFormatSpecificTags, SeverityTrumpable, containerPrefix+seriesMsg).withField(metadata.FieldSeriesPart))
 			}
 		}
 	}
 
 	isbnTag, isbnMsg := getISBNTag(container)
 	if isbnTag != "" && meta.ISBN == "" && meta.ASIN == "" {
-		violations = append(violations, Violation{
-			Rule:     "format_specific_tags",
-			Severity: SeverityTrumpable,
-			Message:  containerPrefix + isbnMsg,
-		})
+		violations = append(violations, newViolation(RuleFormatSpecificTags, SeverityTrumpable, containerPrefix+isbnMsg).withField(metadata.FieldISBN))
 	}
 
 	coverTag, coverMsg := getCoverTag(container)
 	if coverTag != "" && len(meta.CoverImage) == 0 {
-		violations = append(violations, Violation{
-			Rule:     "format_specific_tags",
-			Severity: SeverityTrumpable,
-			Message:  containerPrefix + coverMsg,
-		})
+		violations = append(violations, newViolation(RuleFormatSpecificTags, SeverityTrumpable, containerPrefix+coverMsg).withField(metadata.FieldCover))
 	}
 
 	return violations

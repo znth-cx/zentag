@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/znth-cx/zentag/core/metadata"
 )
 
@@ -73,6 +74,9 @@ func TestReadTags_HappyPath(t *testing.T) {
 		},
 	}
 
+	assert.Equal(t, "", got.Format, "no General.Format: unknown container")
+	assert.True(t, got.Provenance[metadata.FieldAuthor].Legacy, "author only in zentag's extra key is legacy")
+	got.Format, got.Provenance = "", nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ReadTags() =\n%+v\nwant\n%+v", got, want)
 	}
@@ -189,6 +193,7 @@ func TestReadTagsGreedy_HappyPath(t *testing.T) {
 		},
 	}
 
+	got.Format, got.Provenance = "", nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ReadTagsGreedy() =\n%+v\nwant\n%+v", got, want)
 	}
@@ -242,7 +247,8 @@ func TestReadTagsGreedy_LanguageFallsBackToAudioTrack(t *testing.T) {
 	}
 }
 
-func TestReadTagsGreedy_NamedLanguageTagWinsOverAudioFallback(t *testing.T) {
+// RULES' language is mdhd/TLAN/LANGUAGE (Audio.Language); zentag v0.3's freeform LANGUAGE is only a legacy fallback.
+func TestReadTagsGreedy_AudioLanguageWinsOverLegacyFreeform(t *testing.T) {
 	fr := &fakeRunner{out: []byte(`{"media":{"track":[
 		{"@type":"General","Title":"Some Book","extra":{"language":"en"}},
 		{"@type":"Audio","Format":"AAC","BitRate":"128000","Language":"fr"}
@@ -253,8 +259,8 @@ func TestReadTagsGreedy_NamedLanguageTagWinsOverAudioFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadTagsGreedy() error = %v", err)
 	}
-	if got.Language != "en" {
-		t.Errorf("Language = %q, want named language tag to win over Audio fallback", got.Language)
+	if got.Language != "fr" {
+		t.Errorf("Language = %q, want Audio.Language to win over the legacy freeform", got.Language)
 	}
 }
 

@@ -9,13 +9,13 @@ import (
 
 var discPattern = regexp.MustCompile(`(?i)^disc\s*\d+$`)
 
+// CheckM4BSingleFile checks RULES §6: an M4B upload is one file, unless it is a disc release ("Disc N.m4b").
 func CheckM4BSingleFile(meta *metadata.Metadata) []Violation {
 	if meta == nil || len(meta.Tracks) == 0 {
 		return nil
 	}
 
-	container := meta.Tracks[0].Container
-	if container != "M4B" {
+	if formatOf(meta) != "M4B" {
 		return nil
 	}
 
@@ -44,11 +44,7 @@ func CheckM4BSingleFile(meta *metadata.Metadata) []Violation {
 		return nil
 	}
 
-	return []Violation{
-		{
-			Rule:     "m4b_split_file",
-			Severity: SeverityTrumpable,
-			Message:  "M4B uploads should be single files or disc releases with proper disc naming (e.g., \"Disc 1.m4b\", \"Disc 2.m4b\")",
-		},
-	}
+	return []Violation{newViolation(RuleM4BSplitFile, SeverityTrumpable,
+		"M4B uploads should be single files or disc releases with proper disc naming (e.g., \"Disc 1.m4b\", \"Disc 2.m4b\")").
+		withHint("zentag transform --merge joins split M4B parts losslessly")}
 }

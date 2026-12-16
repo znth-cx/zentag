@@ -57,12 +57,12 @@ These rules define the standards for audiobook uploads, covering naming conventi
 
 **Codec:**
 - AAC
-- xHE-AAC (USAC, mp4a-40-42)
+- USAC (xHE-AAC, mp4a-40-42)
 - MP3
 - FLAC
-- DD (Dolby Digital, AC-3)
-- DDP (Dolby Digital Plus, E-AC-3; includes Atmos/JOC)
-- TrueHD
+- DD (Dolby Digital, AC-3) (not allowed for now, see §5)
+- DDP (Dolby Digital Plus, E-AC-3; includes Atmos/JOC) (DD+ Atmos only for now, see §5)
+- TrueHD (TrueHD Atmos only for now, see §5)
 
 **Bitrate:**
 - Formatted as "xxxkbps"
@@ -164,6 +164,7 @@ Note that purchasing an audiobook from different digital retailers does not gran
 
 Each edition has three slots:
 - Atmos in the highest quality available. (Formats: TrueHD, DD+, or DD)
+  - For now only Dolby Atmos is allowed: DD+ Atmos (E-AC-3 JOC) or TrueHD Atmos. Plain DD+, TrueHD without Atmos, and DD (AC-3) are not allowed.
 - Lossless (Formats: FLAC)
 - Lossy (Formats: M4B, MP3)
 
@@ -194,7 +195,7 @@ Being marked trumpable means you should attempt to fix the release and re-upload
 
 ### Upgradable
 
-- Bitrates below 64kbps are Upgradable unless it is the best quality source.
+- Bitrates below 60kbps are Upgradable unless it is the best quality source.
 - non-M4B releases in the lossy slot are marked Upgradable unless original source and no better quality exists.
 - Lossy -> Lossy transcodes are Upgradable.
 - Large artifacts or issues with the recording are Upgradable.

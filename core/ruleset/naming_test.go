@@ -63,7 +63,8 @@ func TestCheckNaming_BareSingleFileNotWrapped(t *testing.T) {
 
 	violations := CheckNaming(context.Background(), meta)
 	assert.Len(t, violations, 1)
-	assert.Equal(t, "naming", violations[0].Rule)
+	assert.Equal(t, RuleNotInDirectory, violations[0].Rule)
+	assert.True(t, violations[0].Fixable)
 	assert.Contains(t, violations[0].Message, "must be inside a directory")
 }
 
@@ -121,8 +122,10 @@ func TestCheckNaming_TitleNotAPACase(t *testing.T) {
 	meta.OriginalPath = filepath.Join("/books", dirName)
 	meta.Tracks[0].Path = filepath.Join(meta.OriginalPath, dirName+".m4b")
 
-	violations := CheckNaming(context.Background(), meta)
+	assert.Empty(t, CheckNaming(context.Background(), meta), "names use the title-cased form, so they match")
+	violations := CheckTitle(meta)
 	assert.Len(t, violations, 1)
+	assert.Equal(t, RuleTitleCase, violations[0].Rule)
 	assert.Contains(t, violations[0].Message, "APA title case")
 }
 
@@ -134,7 +137,7 @@ func TestCheckNaming_MissingRequiredFieldsReturnsNil(t *testing.T) {
 
 func TestCheckNaming_SourceTokenMissing(t *testing.T) {
 	meta := namingBaseMeta()
-	// Use a directory name that matches expected except for missing source token
+	// a directory name that matches except for the missing source token
 	expectedDir := "Brandon Sanderson - The Way of Kings (2010) ENG {Michael Kramer} M4B AAC 64kbps"
 
 	meta.OriginalPath = filepath.Join("/books", expectedDir)
@@ -142,13 +145,10 @@ func TestCheckNaming_SourceTokenMissing(t *testing.T) {
 
 	violations := CheckNaming(context.Background(), meta)
 	assert.NotEmpty(t, violations)
-	// Since the directory name won't match the expected full format, we'll get a violation about that
-	// But we want to test that source token validation works when directory matches
 	assert.True(t, len(violations) >= 1)
 }
 
 func TestCheckNaming_PartNumberPaddingIncorrect(t *testing.T) {
-	// Need to build proper expected directory first
 	meta := &metadata.Metadata{
 		Author:   []string{"Some Author"},
 		Title:    "Example Title",
@@ -167,18 +167,15 @@ func TestCheckNaming_PartNumberPaddingIncorrect(t *testing.T) {
 	require.NoError(t, err)
 
 	meta.OriginalPath = filepath.Join("/books", expectedDir)
-	// Build expected track names to see the proper format
 	_, err = naming.TrackName(ctx, meta, 0)
 	require.NoError(t, err)
 
-	// Use incorrect padding (should be "001. " not "1. ")
+	// incorrect padding: should be "001. " not "1. "
 	meta.Tracks[0].Path = filepath.Join(meta.OriginalPath, "1. Chapter 1 - Example Title (2019).mp3")
 	meta.Tracks[1].Path = filepath.Join(meta.OriginalPath, "100. Chapter 100 - Example Title (2019).mp3")
 
 	violations := CheckNaming(ctx, meta)
-	// Should get violations for incorrect part number padding
 	assert.NotEmpty(t, violations)
-	// Check that we get violations mentioning part number width
 	hasPartWidthViolation := false
 	for _, v := range violations {
 		if strings.Contains(v.Message, "part number width") {

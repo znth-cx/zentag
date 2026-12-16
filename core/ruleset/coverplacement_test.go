@@ -12,8 +12,9 @@ import (
 func TestCheckCoverPlacement(t *testing.T) {
 	tempDir := t.TempDir()
 
-	largeCover := make([]byte, 3*1024*1024+1)
-	smallCover := make([]byte, 100)
+	// JPEG magic bytes so the "real JPEG" check passes; content is not decoded here
+	largeCover := append([]byte{0xFF, 0xD8, 0xFF}, make([]byte, 3*1024*1024)...)
+	smallCover := append([]byte{0xFF, 0xD8, 0xFF}, make([]byte, 100)...)
 
 	tests := []struct {
 		name        string
@@ -69,8 +70,8 @@ func TestCheckCoverPlacement(t *testing.T) {
 					{Container: "M4B"},
 				},
 			},
-			wantViolLen: 1,
-			wantMsg:     "exceeds 3MB size limit",
+			wantViolLen: 0, // size is cover_size via CheckCover
+
 		},
 		{
 			name: "MP3 with cover.jpg in directory",
@@ -138,6 +139,37 @@ func TestCheckCoverPlacement(t *testing.T) {
 			},
 			wantViolLen: 1,
 			wantMsg:     "exceeds 3MB size limit",
+		},
+		{
+			name: "MP3 cover.jpg that is really a PNG",
+			meta: &metadata.Metadata{
+				Tracks: []metadata.Track{{Codec: "MP3"}},
+			},
+			setup: func(dir string) error {
+				return os.WriteFile(filepath.Join(dir, "cover.jpg"), []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, 0644)
+			},
+			wantViolLen: 1,
+			wantMsg:     "not a JPEG",
+		},
+		{
+			name: "MP3 detected from codec when container is empty",
+			meta: &metadata.Metadata{
+				Tracks: []metadata.Track{{Container: "", Codec: "MP3"}},
+			},
+			wantViolLen: 1,
+			wantMsg:     "cover.jpg must be present",
+		},
+		{
+			name: "M4B with loose png",
+			meta: &metadata.Metadata{
+				CoverImage: smallCover,
+				Tracks:     []metadata.Track{{Container: "M4B"}},
+			},
+			setup: func(dir string) error {
+				return os.WriteFile(filepath.Join(dir, "folder.png"), smallCover, 0644)
+			},
+			wantViolLen: 1,
+			wantMsg:     "loose image folder.png",
 		},
 		{
 			name:        "Nil metadata",

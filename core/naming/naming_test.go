@@ -220,3 +220,86 @@ func TestDetectEdition_MP3ContainerOmitted(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "Abridged", ed)
 }
+
+// TestDirectoryName_MultiFileFLACDifferingBitrates: differing bitrates name with the weighted average.
+func TestDirectoryName_MultiFileFLACDifferingBitrates(t *testing.T) {
+	meta := multiFileMeta()
+	meta.Tracks = []metadata.Track{
+		{Path: "1.flac", PartNumber: 1, Codec: "FLAC", Bitrate: 700, DurationMs: 60_000, AudioBytes: 60 * 700_000 / 8},
+		{Path: "2.flac", PartNumber: 2, Codec: "FLAC", Bitrate: 900, DurationMs: 180_000, AudioBytes: 180 * 900_000 / 8},
+	}
+	got, err := DirectoryName(context.Background(), meta)
+	require.NoError(t, err)
+	assert.Equal(t, "Some Author - Example Title (2019) ENG {Some Narrator} [WEB] FLAC 850kbps", got)
+
+	name, err := TrackName(context.Background(), meta, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "2. Chapter 2 - Example Title (2019)", name)
+}
+
+func TestDirectoryName_VBRMP3FallsBackToProbedBitrateAverage(t *testing.T) {
+	meta := multiFileMeta()
+	meta.Tracks[0].Bitrate = 120
+	meta.Tracks[1].Bitrate = 136
+	got, err := DirectoryName(context.Background(), meta)
+	require.NoError(t, err)
+	assert.Contains(t, got, " MP3 128kbps")
+}
+
+func TestBitrateToken(t *testing.T) {
+	assert.Equal(t, "64kbps", BitrateToken([]metadata.Track{{Bitrate: 64}}))
+	assert.Equal(t, "0kbps", BitrateToken(nil))
+}
+
+func discMeta() *metadata.Metadata {
+	meta := multiFileMeta()
+	meta.DiscLayout = metadata.DiscLayoutDirs
+	meta.Discs = 2
+	meta.Tracks = []metadata.Track{
+		{Path: "Disc 1/01.mp3", Disc: 1, PartNumber: 1, Codec: "MP3", Bitrate: 128},
+		{Path: "Disc 1/12.mp3", Disc: 1, PartNumber: 12, Codec: "MP3", Bitrate: 128},
+		{Path: "Disc 2/1.mp3", Disc: 2, PartNumber: 1, Codec: "MP3", Bitrate: 128},
+		{Path: "Disc 2/9.mp3", Disc: 2, PartNumber: 9, Codec: "MP3", Bitrate: 128},
+	}
+	return meta
+}
+
+func TestTrackName_DiscDirs_PaddingPerDisc(t *testing.T) {
+	meta := discMeta()
+	want := []string{
+		"01. Chapter 1 - Example Title (2019)",
+		"12. Chapter 12 - Example Title (2019)",
+		"1. Chapter 1 - Example Title (2019)",
+		"9. Chapter 9 - Example Title (2019)",
+	}
+	for i, w := range want {
+		got, err := TrackName(context.Background(), meta, i)
+		require.NoError(t, err)
+		assert.Equal(t, w, got)
+	}
+	assert.Equal(t, 2, PartNumberWidth(meta, 0))
+	assert.Equal(t, 1, PartNumberWidth(meta, 3))
+}
+
+func TestTrackName_DiscFilesM4B(t *testing.T) {
+	meta := baseMeta()
+	meta.Discs = 2
+	meta.Tracks = []metadata.Track{
+		{Path: "Disc 1.m4b", Disc: 1, Container: "M4B", Codec: "AAC", Bitrate: 64},
+		{Path: "Disc 2.m4b", Disc: 2, Container: "M4B", Codec: "AAC", Bitrate: 64},
+	}
+	for i, want := range []string{"Disc 1", "Disc 2"} {
+		got, err := TrackName(context.Background(), meta, i)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+	assert.True(t, IsDiscRelease(meta))
+	assert.False(t, IsDiscRelease(baseMeta()))
+}
+
+func TestChapterName(t *testing.T) {
+	assert.Equal(t, "Chapter 3", ChapterName(metadata.Track{PartNumber: 3}))
+	assert.Equal(t, "Chapter 3", ChapterName(metadata.Track{PartNumber: 3, Chapters: []metadata.Chapter{{Title: "03. "}}}))
+	assert.Equal(t, "Prologue", ChapterName(metadata.Track{PartNumber: 3, Chapters: []metadata.Chapter{{Title: "03) Prologue"}}}))
+	assert.Equal(t, "Disc 4", DiscName(4))
+}

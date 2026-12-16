@@ -296,7 +296,7 @@ func TestGather_UsesAudioTrackLanguageWhenGeneralTagAbsent(t *testing.T) {
 
 	got, err := Gather(context.Background(), fw, mi, filePath, nil)
 	require.NoError(t, err)
-	assert.Equal(t, "fr", got.Language, "Gather (strict) must read language from the Audio track when General has none")
+	assert.Equal(t, "fra", got.Language, "Gather (strict) must read language from the Audio track when General has none (as 639-3)")
 }
 
 func TestGatherGreedy_FallsBackToCDEKTagAndNormalizesAudioLanguage(t *testing.T) {
@@ -338,7 +338,8 @@ func TestGatherGreedy_NormalizesFullLanguageNameToPart3(t *testing.T) {
 	assert.Equal(t, "eng", got.Language, "GatherGreedy must normalize a full language name to its ISO 639-3 code")
 }
 
-func TestGather_KeepsRawLanguageCodeUnnormalized(t *testing.T) {
+// Reading normalises to 639-3; the stored form stays in the provenance, where check's language rule validates it.
+func TestGather_NormalizesLanguageKeepsRawInProvenance(t *testing.T) {
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "book.m4b")
 	require.NoError(t, os.WriteFile(filePath, nil, 0o644))
@@ -354,7 +355,8 @@ func TestGather_KeepsRawLanguageCodeUnnormalized(t *testing.T) {
 
 	got, err := Gather(context.Background(), fw, mi, filePath, nil)
 	require.NoError(t, err)
-	assert.Equal(t, "en", got.Language, "Gather (strict) must validate the file's actual tag, not a normalized one")
+	assert.Equal(t, "eng", got.Language)
+	assert.Equal(t, []string{"en"}, got.Provenance[metadata.FieldLanguage].Raw, "check validates the file's actual tag, not the normalized one")
 }
 
 func TestGatherGreedy_NormalizesDirectLanguageTagToPart3(t *testing.T) {

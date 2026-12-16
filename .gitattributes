@@ -1,2 +1,9 @@
 * text=auto
 *.go text eol=lf
+*.m4b binary
+*.m4a binary
+*.mp3 binary
+*.flac binary
+*.wasm binary
+*.jpg binary
+*.png binary

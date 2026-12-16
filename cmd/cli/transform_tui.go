@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/huh/spinner"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/znth-cx/zentag/core/cover"
 	"github.com/znth-cx/zentag/core/ffmpeg"
 	"github.com/znth-cx/zentag/core/isbn"
 	"github.com/znth-cx/zentag/core/lang"
@@ -265,7 +264,7 @@ func (m *pagedForm) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.handleASINKey(km)
 			handled = true
 		case key.Matches(km, tabKey):
-			// swallow tab on a tab's last field: pgdn is the only advance now
+			// swallow tab on a tab's last field: pgdn is the only way to the next tab
 			if b, ok := m.bounds[m.curGroup]; ok && m.curGroup < m.lastIdx && m.focusedKey() == b[1] {
 				handled = true
 			}
@@ -568,9 +567,9 @@ func runConflictForm(ctx context.Context, in io.Reader, out io.Writer, conflicts
 // Files (pgup); Book data/Chapters/Submit don't exist yet, nothing's
 // merged. ctrl+s pretty-prints audnexus's raw /books/{ASIN} JSON for
 // preview. Enter confirms and, if non-blank, runs the real
-// audnexus.Gather once regardless of ctrl+s. Blank ASIN or abort both
+// audnexus lookup once regardless of ctrl+s. Blank ASIN or abort both
 // skip the lookup like a failed lookup would; neither blocks the run.
-func runASINForm(ctx context.Context, in io.Reader, out io.Writer, w *audnexus.Wrapper, region, initial string, files *filesTabConfig) (asin string, apiMeta *metadata.Metadata, err error) {
+func runASINForm(ctx context.Context, in io.Reader, out io.Writer, w *audnexus.Wrapper, region, initial string, files *filesTabConfig) (asin string, hit *audnexusHit, err error) {
 	asinCfg := &asinTabConfig{
 		value:   initial,
 		preview: "enter an ASIN, then ctrl+s to search",
@@ -607,12 +606,12 @@ func runASINForm(ctx context.Context, in io.Reader, out io.Writer, w *audnexus.W
 		return "", nil, nil
 	}
 
-	meta, gatherErr := audnexus.Gather(ctx, w, asinCfg.asin, region)
-	if gatherErr != nil {
-		logger.Warn("transform: audnexus lookup failed, continuing without it", "asin", asinCfg.asin, "error", gatherErr)
+	hit, lookupErr := lookupAudnexus(ctx, w, asinCfg.asin, region)
+	if lookupErr != nil {
+		logger.Warn("transform: audnexus lookup failed, continuing without it", "asin", asinCfg.asin, "error", lookupErr)
 		return asinCfg.asin, nil, nil
 	}
-	return asinCfg.asin, meta, nil
+	return asinCfg.asin, hit, nil
 }
 
 // promptPartNumberRegex asks for a Go regexp (first capture group =
@@ -708,289 +707,6 @@ func promptPartNumberRegex(ctx context.Context, in io.Reader, out io.Writer, pat
 		return nil, fmt.Errorf("transform: part number regex: %w", err)
 	}
 	return re, nil
-}
-
-// chapRef locates one chapter so an edited title (flat titles slice,
-// same index) writes back to the right track/chapter.
-type chapRef struct{ track, chapter int }
-
-// runEditForm: interactive phase-2 replacement for confirmProceed, a
-// three-tab huh form over a copy of m (Book data / Chapters / Submit).
-// Always returns the edited copy; accepted is true only on Submit
-// confirm, false on abort or decline (caller persists the copy either
-// way so nothing typed is lost). m itself is never mutated.
-// filesCfg: shared Files tab config (reuses dump cache across stages);
-// nil builds a fresh one.
-func runEditForm(ctx context.Context, in io.Reader, out io.Writer, m *metadata.Metadata, fw *ffmpeg.Wrapper, mi *mediainfo.Wrapper, filesCfg *filesTabConfig) (edited *metadata.Metadata, accepted bool, err error) {
-	title := m.Title
-	subtitle := m.Subtitle
-	author := strings.Join(m.Author, ", ")
-	publisher := strings.Join(m.Publisher, ", ")
-	narrator := strings.Join(m.Narrator, ", ")
-	genre := strings.Join(m.Genre, ", ")
-	description := m.Description
-	language := m.Language
-	isbn := m.ISBN
-	asin := m.ASIN
-	edition := m.Edition
-	year := ""
-	if m.Year != 0 {
-		year = strconv.Itoa(m.Year)
-	}
-	var seriesName, seriesPart string
-	if len(m.Series) > 0 {
-		seriesName = m.Series[0].Name
-		seriesPart = m.Series[0].Part
-	}
-	source := m.Source
-	coverPath := ""
-
-	// flat titles aligned by index with refs; computed first so tab
-	// count/layout is known before building any group
-	var titles []string
-	var refs []chapRef
-	for ti := range m.Tracks {
-		for ci := range m.Tracks[ti].Chapters {
-			titles = append(titles, m.Tracks[ti].Chapters[ci].Title)
-			refs = append(refs, chapRef{ti, ci})
-		}
-	}
-	hasChapters := len(refs) > 0
-
-	// Chapters only gets a tab when the item has chapters, so Submit is
-	// index 1 or 2. Field keys carry "g<idx>_" so pagedForm can tell
-	// which tab is focused.
-	bookIdx, chapIdx, submitIdx := 0, 1, 1
-	total := 2
-	if hasChapters {
-		submitIdx, total = 2, 3
-	}
-	// dispOffset accounts for the Files tab (not a huh group, so not
-	// counted in bookIdx/chapIdx/submitIdx/total above).
-	const dispOffset = 1
-	const navHint = "pgup/pgdn switch tabs · alt+←/→ word · ctrl+w delete word"
-
-	// explicit accessor so onLeave can normalize a typed name to its ISO
-	// code and push it back into the field display
-	langAcc := huh.NewPointerAccessor(&language)
-	langField := huh.NewInput().Key("g0_language").
-		Title("Language").
-		Description(`ISO-639-3 code, e.g. eng; a name like "English" is converted on exit`).
-		Validate(validateLanguage).
-		Accessor(langAcc)
-
-	bookFields := []huh.Field{
-		huh.NewInput().Key("g0_title").Title("Title").Value(&title),
-		huh.NewInput().Key("g0_subtitle").Title("Subtitle").Value(&subtitle),
-		huh.NewInput().Key("g0_author").Title("Author").Description("comma-separated, primary first").Value(&author),
-		huh.NewInput().Key("g0_publisher").Title("Publisher").Description("comma-separated, primary first").Value(&publisher),
-		huh.NewInput().Key("g0_year").Title("Year").Validate(validateYear).Value(&year),
-		huh.NewInput().Key("g0_narrator").Title("Narrator").Description("comma-separated, primary first").Value(&narrator),
-		huh.NewInput().Key("g0_genre").Title("Genre").Description("comma-separated, primary first").Value(&genre),
-		huh.NewInput().Key("g0_series_name").Title("Series name").Value(&seriesName),
-		huh.NewInput().Key("g0_series_part").Title("Series part").Value(&seriesPart),
-		langField,
-		huh.NewInput().Key("g0_isbn").Title("ISBN").Validate(validateISBN).Value(&isbn),
-		huh.NewInput().Key("g0_asin").Title("ASIN").Value(&asin),
-		huh.NewInput().Key("g0_edition").Title("Edition").Value(&edition),
-		huh.NewSelect[metadata.ReleaseSource]().Key("g0_source").Title("Source").Options(
-			huh.NewOption("WEB", metadata.ReleaseSourceWEB),
-			huh.NewOption("CD", metadata.ReleaseSourceCD),
-			huh.NewOption("VINYL", metadata.ReleaseSourceVinyl),
-			huh.NewOption("CASSETTE", metadata.ReleaseSourceCassette),
-		).Value(&source),
-		huh.NewText().Key("g0_description").Title("Description").Value(&description),
-		huh.NewInput().Key("g0_cover").Title("Cover").Description(coverStatus(m)).
-			Placeholder("leave blank to keep; or enter a new filepath/URL").Value(&coverPath),
-	}
-
-	// groupBounds: tab index -> [first, last] field keys, so pagedForm
-	// can swallow tab/shift+tab at a tab's edge.
-	groupBounds := map[int][2]string{}
-	first, last := fieldBounds(bookFields)
-	groupBounds[bookIdx] = [2]string{first, last}
-
-	groups := []*huh.Group{
-		huh.NewGroup(bookFields...).
-			Title("Book data").Description(fmt.Sprintf("Tab %d of %d · %s", bookIdx+1+dispOffset, total+dispOffset, navHint)),
-	}
-
-	var regexActions []formAction // nil when item has no chapters
-
-	if hasChapters {
-		// LANDMINE: mutating the bound string alone doesn't refresh an
-		// already-built Input's internal textinput buffer, so chapInputs
-		// mirrors the *huh.Input values for the bulk-replace to push into.
-		chapInputs := make([]*huh.Input, len(refs))
-		chapFields := make([]huh.Field, 0, len(refs))
-		multiTrack := len(m.Tracks) > 1
-		for k, ref := range refs {
-			ch := m.Tracks[ref.track].Chapters[ref.chapter]
-			label := fmt.Sprintf("Chapter %d", ref.chapter+1)
-			if multiTrack {
-				label = fmt.Sprintf("Track %d · Chapter %d", ref.track+1, ref.chapter+1)
-			}
-			f := huh.NewInput().
-				Key(fmt.Sprintf("g1_%d", k)).
-				Title(label).
-				Description(fmt.Sprintf("%s – %s", formatDuration(ch.Start), formatDuration(ch.End))).
-				Value(&titles[k])
-			chapInputs[k] = f
-			chapFields = append(chapFields, f)
-		}
-		refreshChapterFields := func() {
-			for k := range chapInputs {
-				chapInputs[k].Accessor(huh.NewPointerAccessor(&titles[k]))
-			}
-		}
-
-		// Bulk rename: ctrl+r applies regex to every title, ctrl+z undoes
-		// last replace. Both no-op silently (no room to surface an error
-		// from a keybinding) rather than erroring.
-		var regexSearch, regexReplace string
-		var preReplace []string // snapshot from just before the last replace; nil if none yet
-		applyRegex := func() {
-			re, err := regexp.Compile(regexSearch)
-			if regexSearch == "" || err != nil {
-				return
-			}
-			prev := make([]string, len(titles))
-			copy(prev, titles)
-			for i := range titles {
-				titles[i] = re.ReplaceAllString(titles[i], regexReplace)
-			}
-			preReplace = prev
-			refreshChapterFields()
-		}
-		resetRegex := func() {
-			if preReplace == nil {
-				return
-			}
-			copy(titles, preReplace)
-			preReplace = nil
-			refreshChapterFields()
-		}
-		regexActions = []formAction{
-			{binding: key.NewBinding(key.WithKeys("ctrl+r")), fields: map[string]bool{"g1_regex_search": true, "g1_regex_replace": true}, fn: applyRegex},
-			{binding: key.NewBinding(key.WithKeys("ctrl+z")), fields: map[string]bool{"g1_regex_search": true, "g1_regex_replace": true}, fn: resetRegex},
-		}
-
-		regexFields := []huh.Field{
-			huh.NewInput().Key("g1_regex_search").
-				Title("Regex Search").
-				Description("Go regexp · ctrl+r applies to every chapter title below · ctrl+z undoes last replace").
-				Validate(validateRegexPattern).
-				Value(&regexSearch),
-			huh.NewInput().Key("g1_regex_replace").
-				Title("Regex Replace").
-				Description("replacement text, may use $1 etc. for capture groups · ctrl+r apply · ctrl+z undo").
-				Value(&regexReplace),
-		}
-		chapFields = append(regexFields, chapFields...)
-		first, last := fieldBounds(chapFields)
-		groupBounds[chapIdx] = [2]string{first, last}
-
-		groups = append(groups, huh.NewGroup(chapFields...).
-			Title("Chapters").
-			Description(fmt.Sprintf("Tab %d of %d · edit chapter titles · times read-only · %s", chapIdx+1+dispOffset, total+dispOffset, navHint)))
-	}
-
-	confirmWrite := true
-	confirmKey := fmt.Sprintf("g%d_confirm", submitIdx)
-	groupBounds[submitIdx] = [2]string{confirmKey, confirmKey}
-	groups = append(groups, huh.NewGroup(
-		huh.NewNote().
-			Title("Submit").
-			Description("You are responsible for the accuracy of every field.\n"+
-				"pgup to review the other tabs before writing."),
-		huh.NewConfirm().
-			Key(confirmKey).
-			Title("Write these files?").
-			Affirmative("Yes, write").
-			Negative("No, cancel").
-			Value(&confirmWrite),
-	).Title("Submit").Description(fmt.Sprintf("Tab %d of %d", submitIdx+1+dispOffset, total+dispOffset)))
-
-	// normalize on exit, not just at save time
-	onLeave := map[string]func(){
-		"g0_language": func() {
-			if code, ok := resolveLanguage(language); ok && code != language {
-				language = code
-				langField.Accessor(langAcc) // push normalized value into the field display
-			}
-		},
-	}
-
-	// paths come from already-gathered metadata, not a re-scan/filename parse
-	if filesCfg == nil {
-		filesCfg = newFilesTabConfig(ctx, fw, mi, m.Tracks)
-	}
-
-	form := huh.NewForm(groups...).WithShowHelp(true)
-	state, runErr := runPagedForm(ctx, in, out, form, submitIdx, onLeave, regexActions, groupBounds, filesCfg, nil)
-	if runErr != nil {
-		return nil, false, runErr
-	}
-	aborted := state == huh.StateAborted
-
-	// applies onto a copy; m never mutated; runs even on abort so
-	// in-progress edits can be saved to the session
-	out2 := *m
-	out2.Title = strings.TrimSpace(title)
-	out2.Subtitle = strings.TrimSpace(subtitle)
-	out2.Author = splitCSV(author)
-	out2.Publisher = splitCSV(publisher)
-	out2.Narrator = splitCSV(narrator)
-	out2.Genre = splitCSV(genre)
-	out2.Description = strings.TrimSpace(description)
-	if code, ok := resolveLanguage(language); ok {
-		out2.Language = code // normalize "English"/"ENG" -> "eng"
-	} else {
-		out2.Language = strings.TrimSpace(language)
-	}
-	out2.ISBN = strings.TrimSpace(isbn)
-	out2.ASIN = strings.TrimSpace(asin)
-	out2.Edition = strings.TrimSpace(edition)
-	out2.Source = source
-
-	out2.Year = 0
-	if y := strings.TrimSpace(year); y != "" {
-		out2.Year, _ = strconv.Atoi(y) // validated by validateYear
-	}
-
-	if seriesName = strings.TrimSpace(seriesName); seriesName != "" {
-		out2.Series = []metadata.SeriesEntry{{Name: seriesName, Part: strings.TrimSpace(seriesPart)}}
-	} else {
-		out2.Series = nil
-	}
-
-	if cp := strings.TrimSpace(coverPath); cp != "" {
-		img, mime, loadErr := cover.Load(ctx, cp)
-		switch {
-		case loadErr == nil:
-			out2.CoverImage = img
-			out2.CoverMIME = mime
-		case aborted:
-			// abort with a half-typed cover shouldn't fail the save: keep
-			// existing cover, drop the bad path
-		default:
-			return nil, false, fmt.Errorf("transform: load cover %q: %w", cp, loadErr)
-		}
-	}
-
-	// Deep-copy tracks before writing edited chapter titles; input m's slices must stay untouched.
-	out2.Tracks = make([]metadata.Track, len(m.Tracks))
-	copy(out2.Tracks, m.Tracks)
-	for ti := range out2.Tracks {
-		chs := make([]metadata.Chapter, len(m.Tracks[ti].Chapters))
-		copy(chs, m.Tracks[ti].Chapters)
-		out2.Tracks[ti].Chapters = chs
-	}
-	for k, ref := range refs {
-		out2.Tracks[ref.track].Chapters[ref.chapter].Title = strings.TrimSpace(titles[k])
-	}
-
-	return &out2, !aborted && confirmWrite, nil
 }
 
 // validateYear accepts blank (unset) or a positive integer up to metadata.MaxYear.
