@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/znth-cx/zentag/core/adscrub"
 	"github.com/znth-cx/zentag/core/cover"
 	"github.com/znth-cx/zentag/core/ffmpeg"
 	"github.com/znth-cx/zentag/core/mediainfo"
@@ -22,9 +24,9 @@ import (
 	"github.com/znth-cx/zentag/core/session"
 	"github.com/znth-cx/zentag/core/sources/audnexus"
 	"github.com/znth-cx/zentag/core/sources/files"
-	"github.com/znth-cx/zentag/core/writers/FLACEngine"
-	"github.com/znth-cx/zentag/core/writers/M4BEngine"
-	"github.com/znth-cx/zentag/core/writers/MP3Engine"
+	"github.com/znth-cx/zentag/core/verify"
+	"github.com/znth-cx/zentag/core/writers"
+	"github.com/znth-cx/zentag/core/writers/ItemEngine"
 	"golang.org/x/term"
 )
 
@@ -34,230 +36,530 @@ var cleanFlag bool
 // swap in a fake HTTPClient.
 var newAudnexusWrapper = audnexus.New
 
-// writeM4B: M4BEngine.Write as a var so tests can fake it instead of
-// running the real ffmpeg-remux-then-mp4tag pipeline.
-var writeM4B = M4BEngine.Write
+// engineWrite/engineMerge: the engine API (ItemEngine) as vars so tests can fake the writers. Engines write into the
+// request's StagingDir and verify every file; transform renames the staging dir into place.
+var (
+	engineWrite = ItemEngine.Write
+	engineMerge = ItemEngine.Merge
+)
 
-var transformCmd = &cobra.Command{
-	Use:   "transform [path]",
-	Short: "Fetch the best metadata and rewrite an item's files",
-	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := cmd.Context()
-		path := args[0]
+// verifyOutput is the item-level check after the engines' per-file verification: the staged directory holds exactly
+// the planned files (RULES §6 extra files), nothing more.
+var verifyOutput = verifyPlannedFiles
 
-		fw := newFFmpegWrapper(cfg.FFmpegPath, cfg.FFprobePath)
-		mi := newMediaInfoWrapper(cfg.MediaInfoPath)
-
-		userArgs, err := userArgsFromFlags(ctx, cmd)
-		if err != nil {
-			return fmt.Errorf("transform %q: %w", path, err)
-		}
-
-		// --clean discards only this item's session.
-		if cleanFlag {
-			if err := session.Clean(ctx, cfg.SessionDir, path); err != nil {
-				return fmt.Errorf("transform %q: %w", path, err)
-			}
-		}
-
-		var merged *metadata.Metadata
-		var conflicts []metadata.Conflict
-		var filesCfg *filesTabConfig // built when interactive; feeds ASIN/conflicts/edit tabs' Files tab
-
-		if sm, found := loadSession(ctx, path); found {
-			// Resume: skip re-gathering and conflict resolution, re-merging
-			// would repopulate fields the user deliberately cleared. User
-			// args still override on top; --clean forces a fresh gather.
-			merged = sm
-			merged.MetadataOrigin = metadata.OriginSession
-			applyUserOverrides(merged, userArgs)
-			logger.InfoContext(ctx, "transform: resuming from saved session", "path", path)
-		} else {
-			fileMeta, err := gatherFileMeta(ctx, cmd, fw, mi, path)
-			if err != nil {
-				return err
-			}
-			sources := []*metadata.Metadata{userArgs}
-			flagASIN, _ := cmd.Flags().GetString("asin")
-			asin := resolveASIN(cmd, fileMeta)
-			region, _ := cmd.Flags().GetString("region")
-			if isInteractive(cmd) {
-				filesCfg = newFilesTabConfig(ctx, fw, mi, fileMeta.Tracks)
-			}
-			switch {
-			case flagASIN == "" && isInteractive(cmd):
-				// ASIN tab always shows unless --asin was passed, even with a
-				// file-tag ASIN prefill: user still confirms/changes it.
-				// Runs audnexus.Gather itself (runASINForm), no separate
-				// lookup needed below.
-				var apiMeta *metadata.Metadata
-				asin, apiMeta, err = runASINForm(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), newAudnexusWrapper(""), region, asin, filesCfg)
-				if err != nil {
-					return err
-				}
-				if asin != "" {
-					userArgs.ASIN = asin // fold in so Merge picks it up
-				}
-				if apiMeta != nil {
-					sources = append(sources, apiMeta)
-				}
-			case asin != "":
-				apiMeta, err := audnexus.Gather(ctx, newAudnexusWrapper(""), asin, region)
-				if err != nil {
-					logger.Warn("transform: audnexus lookup failed, continuing without it", "asin", asin, "error", err)
-				} else {
-					sources = append(sources, apiMeta)
-				}
-			}
-			sources = append(sources, fileMeta)
-			merged, conflicts = metadata.Merge(ctx, sources...)
-		}
-
-		if merged.Source == "" {
-			merged.Source = metadata.ReleaseSourceWEB
-		}
-
-		in := bufio.NewScanner(cmd.InOrStdin())
-		out := cmd.OutOrStdout()
-
-		// dumps working metadata so a crash can resume; save failure is warn-only.
-		saveSession := func(m *metadata.Metadata) {
-			if err := session.Save(ctx, cfg.SessionDir, path, m); err != nil {
-				logger.Warn("transform: could not save session", "error", err)
-			}
-		}
-
-		if isInteractive(cmd) {
-			// Phase 1: resolve conflicts. Abort still applies/saves current
-			// selections so a re-run resumes where the user left off.
-			if len(conflicts) > 0 {
-				choices, accepted, err := runConflictForm(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), conflicts, filesCfg)
-				if err != nil {
-					return err
-				}
-				merged = metadata.ApplyResolutions(merged, conflicts, choices)
-				if !accepted {
-					saveSession(merged)
-					fmt.Fprintln(out, "Aborted, progress saved. Re-run to resume (or --clean to discard).")
-					return nil
-				}
-			}
-			saveSession(merged)
-
-			fixCover(ctx, merged)
-
-			// Phase 2: edit all metadata. runEditForm always returns the
-			// edited copy, even on abort/decline, so edits persist.
-			edited, accepted, err := runEditForm(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), merged, fw, mi, filesCfg)
-			if err != nil {
-				return err
-			}
-			merged = edited
-			fixCover(ctx, merged) // edit form's cover may need resizing
-			saveSession(merged)
-			if !accepted {
-				fmt.Fprintln(out, "Aborted, progress saved. Re-run to resume (or --clean to discard).")
-				return nil
-			}
-		} else {
-			// Non-interactive fallback: numeric conflict picks + y/N.
-			if len(conflicts) > 0 {
-				choices, err := promptConflicts(in, out, conflicts)
-				if err != nil {
-					return err
-				}
-				merged = metadata.ApplyResolutions(merged, conflicts, choices)
-			}
-			fixCover(ctx, merged)
-			saveSession(merged) // after fixCover so declining still keeps its changes
-
-			violations := ruleset.Validate(ctx, merged)
-			summary, err := summarizeMetadata(merged, violations)
-			if err != nil {
-				return fmt.Errorf("transform %q: %w", path, err)
-			}
-
-			proceed, err := confirmProceed(in, out, summary)
-			if err != nil {
-				return err
-			}
-			if !proceed {
-				fmt.Fprintln(out, "Aborted, no files written.")
-				return nil
-			}
-		}
-
-		outputDir, err := writeOutput(ctx, cmd, fw, merged, path)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "Wrote %q\n", outputDir)
-		return nil
-	},
+// postCheck is the automatic check of the written item; it reuses check's per-item pipeline.
+var postCheck = func(ctx context.Context, fw *ffmpeg.Wrapper, mi *mediainfo.Wrapper, dir string) checkReport {
+	return checkItem(ctx, fw, mi, dir)
 }
 
-func writeOutput(ctx context.Context, cmd *cobra.Command, fw *ffmpeg.Wrapper, merged *metadata.Metadata, path string) (string, error) {
-	out := cmd.OutOrStdout()
-	spin := isInteractive(cmd)
-	step := func(title string, fn func(context.Context) error) error {
-		if spin {
-			return runSpinner(ctx, out, title, fn)
-		}
-		return fn(ctx)
-	}
+// errFixableRemains: the written output still has a violation zentag transform should have fixed.
+var errFixableRemains = errors.New("the output still has violations transform should fix")
 
-	var dirName string
-	if err := step("Building output name…", func(context.Context) error {
-		var e error
-		dirName, e = naming.DirectoryName(ctx, merged)
-		return e
-	}); err != nil {
-		return "", fmt.Errorf("transform %q: %w", path, err)
-	}
+// gatherGreedy is files.GatherGreedy as a var so tests can hand transform fixed metadata, independent of the reader stack.
+var gatherGreedy = files.GatherGreedy
 
-	outputDir := filepath.Join(cfg.OutputDir, dirName)
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		return "", fmt.Errorf("transform %q: create output dir: %w", path, err)
-	}
+// errTransformFailed: several inputs, at least one failed; each failure was already reported.
+var errTransformFailed = errors.New("transform failed")
 
-	trackNames := make([]string, len(merged.Tracks))
-	for i := range merged.Tracks {
-		name, err := naming.TrackName(ctx, merged, i)
+var transformCmd = &cobra.Command{
+	Use:   "transform <path>...",
+	Short: "Fetch the best metadata and rewrite an item's files",
+	Long: "Gathers an item's metadata (files, audnexus, flags), lets you review it, and writes a RULES-compliant copy into output_dir.\n" +
+		"Several paths are processed one after another. --dry-run prints the planned output and its violations without writing;\n" +
+		"--yes accepts recommended values without prompting and refuses to write while a required field is empty.",
+	Args: cobra.MinimumNArgs(1),
+	RunE: runTransform,
+}
+
+// runTransform processes every path in order. A failed item does not stop the others; the exit status is nonzero if any failed.
+func runTransform(cmd *cobra.Command, args []string) error {
+	ctx := cmd.Context()
+	opts, err := optionsFromFlags(cmd)
+	if err != nil {
+		return fmt.Errorf("transform: %w", err)
+	}
+	fw := newFFmpegWrapper(cfg.FFmpegPath, cfg.FFprobePath)
+	mi := newMediaInfoWrapper(cfg.MediaInfoPath)
+	verify.Visibility = verify.MediaInfoVisibility(mi) // tag visibility judged by the configured mediainfo
+
+	rep := &transformReport{Version: transformReportVersion, DryRun: opts.DryRun}
+	var errs []error
+	for _, path := range args {
+		ir, err := transformItem(ctx, cmd, opts, fw, mi, path)
+		rep.Items = append(rep.Items, ir)
 		if err != nil {
-			return "", fmt.Errorf("transform %q: %w", path, err)
+			errs = append(errs, err)
+			if len(args) > 1 && !opts.JSON {
+				fmt.Fprintln(cmd.ErrOrStderr(), err)
+			}
 		}
-		trackNames[i] = name
+		if ctx.Err() != nil {
+			break // interrupted: do not start the next item
+		}
+	}
+	if opts.JSON {
+		if err := writeJSONReport(cmd.OutOrStdout(), rep); err != nil {
+			return err
+		}
+	}
+	switch {
+	case len(errs) == 0:
+		return nil
+	case len(args) == 1:
+		return errs[0]
+	default:
+		return fmt.Errorf("%w: %d of %d items", errTransformFailed, len(errs), len(args))
+	}
+}
+
+// transformItem runs one item: gather or resume, resolve, review, plan, gate, write. The report is filled even on error.
+// errDiscRelease refuses a disc release ("Disc N/" folders or "Disc N.m4b" files): zentag does not support them.
+var errDiscRelease = errors.New(`disc release ("Disc N" folders or files): zentag does not support disc releases; tag and name them manually`)
+
+func transformItem(ctx context.Context, cmd *cobra.Command, opts transformOptions, fw *ffmpeg.Wrapper, mi *mediainfo.Wrapper, path string) (itemReport, error) {
+	rep := itemReport{Input: displayPath(path), Violations: []ruleset.Violation{}}
+	fail := func(status string, err error) (itemReport, error) {
+		rep.Status, rep.Error = status, err.Error()
+		return rep, err
+	}
+	out := cmd.OutOrStdout()
+	text := !opts.JSON
+	interactive := opts.interactive(cmd)
+
+	userArgs, err := userArgsFromFlags(ctx, cmd)
+	if err != nil {
+		return fail(statusFailed, fmt.Errorf("transform %q: %w", path, err))
 	}
 
-	title := fmt.Sprintf("Writing %d file(s) to %s…", len(merged.Tracks), dirName)
-	if err := step(title, func(context.Context) error {
-		return dispatchWrite(ctx, fw, merged, outputDir, trackNames)
-	}); err != nil {
-		return "", fmt.Errorf("transform %q: %w", path, err)
+	// Disc releases are out of zentag's scope: refuse before anything is gathered or written.
+	if layout, err := files.Discover(path, nil); err == nil && layout.DiscLayout != metadata.DiscLayoutNone {
+		refusal := fmt.Errorf("transform %q: %w", path, errDiscRelease)
+		if opts.DryRun { // like every other refusal, a dry run only reports it
+			rep.Status, rep.Error = statusPlanned, refusal.Error()
+			if text {
+				fmt.Fprintf(out, "%s\nDry run: nothing written.\n", refusal)
+			}
+			return rep, nil
+		}
+		return fail(statusRefused, refusal)
 	}
 
-	return outputDir, nil
+	// --clean discards only this item's session.
+	if opts.Clean && !opts.DryRun {
+		if err := session.Clean(ctx, cfg.SessionDir, path); err != nil {
+			return fail(statusFailed, fmt.Errorf("transform %q: %w", path, err))
+		}
+	}
+
+	var merged *metadata.Metadata
+	var conflicts []metadata.Conflict
+	var filesCfg *filesTabConfig // built when interactive; feeds ASIN/conflicts/edit tabs' Files tab
+	var hit *audnexusHit
+	var suggestions []suggestion
+	resumed := false
+
+	if sm := resumeSession(ctx, path, opts); sm != nil {
+		// Resume: skip re-gathering and conflict resolution, re-merging
+		// would repopulate fields the user deliberately cleared. User
+		// args still override on top; --clean forces a fresh gather.
+		merged = sm
+		merged.MetadataOrigin = metadata.OriginSession
+		applyUserOverrides(merged, userArgs)
+		resumed = true
+		logger.InfoContext(ctx, "transform: resuming from saved session", "path", path)
+	} else {
+		fileMeta, err := gatherFileMeta(ctx, cmd, interactive, fw, mi, path)
+		if err != nil {
+			return fail(statusFailed, err)
+		}
+		if fileMeta.Edition == "" {
+			fileMeta.Edition = folderEdition(ctx, fileMeta, path)
+		}
+		sources := []*metadata.Metadata{userArgs}
+		flagASIN, _ := cmd.Flags().GetString("asin")
+		asin := resolveASIN(cmd, fileMeta)
+		if interactive {
+			filesCfg = newFilesTabConfig(ctx, fw, mi, fileMeta.Tracks)
+		}
+		switch {
+		case opts.Offline:
+			if asin != "" || flagASIN == "" {
+				logger.InfoContext(ctx, "transform: offline, skipping the audnexus lookup", "asin", asin)
+			}
+		case flagASIN == "" && interactive:
+			// ASIN tab always shows unless --asin was passed, even with a
+			// file-tag ASIN prefill: user still confirms/changes it.
+			// Runs the audnexus lookup itself (runASINForm).
+			asin, hit, err = runASINForm(ctx, cmd.InOrStdin(), out, transformAudnexus(opts), opts.Region, asin, filesCfg)
+			if err != nil {
+				return fail(statusFailed, err)
+			}
+			if asin != "" {
+				userArgs.ASIN = asin // fold in so Merge picks it up
+			}
+		case asin != "":
+			hit, err = lookupAudnexus(ctx, transformAudnexus(opts), asin, opts.Region)
+			if err != nil {
+				logger.Warn("transform: audnexus lookup failed, continuing without it", "asin", asin, "error", err)
+			}
+		}
+		if hit != nil {
+			sources = append(sources, hit.Meta)
+		}
+		sources = append(sources, fileMeta)
+		merged, conflicts = metadata.Merge(ctx, sources...)
+	}
+
+	if merged.Source == "" {
+		merged.Source = metadata.ReleaseSourceWEB
+	}
+
+	in := bufio.NewScanner(cmd.InOrStdin())
+
+	// dumps working metadata so a crash can resume; save failure is warn-only. A dry run saves nothing.
+	saveSession := func(m *metadata.Metadata) {
+		if opts.DryRun {
+			return
+		}
+		if err := session.Save(ctx, cfg.SessionDir, path, m); err != nil {
+			logger.Warn("transform: could not save session", "error", err)
+		}
+	}
+	aborted := func(msg string) (itemReport, error) {
+		rep.Status = statusAborted
+		if text {
+			fmt.Fprintln(out, msg)
+		}
+		return rep, nil
+	}
+
+	// Phase 1: resolve conflicts. Abort still applies/saves current
+	// selections so a re-run resumes where the user left off.
+	if len(conflicts) > 0 {
+		switch {
+		case interactive:
+			choices, accepted, err := runConflictForm(ctx, cmd.InOrStdin(), out, conflicts, filesCfg)
+			if err != nil {
+				return fail(statusFailed, err)
+			}
+			merged = metadata.ApplyResolutions(merged, conflicts, choices)
+			if !accepted {
+				saveSession(merged)
+				return aborted("Aborted, progress saved. Re-run to resume (or --clean to discard).")
+			}
+		case opts.unattended():
+			merged = metadata.ApplyResolutions(merged, conflicts, nil) // recommended values; a hard tie stays empty
+		default:
+			// Non-interactive fallback: numeric conflict picks + y/N.
+			choices, err := promptConflicts(in, out, conflicts)
+			if err != nil {
+				return fail(statusFailed, err)
+			}
+			merged = metadata.ApplyResolutions(merged, conflicts, choices)
+		}
+	}
+
+	// Scrub ads on every run: file tags carry rip credits and HTML too, not only audnexus.
+	removed := scrubAds(merged)
+	if hit != nil {
+		removed = append(append([]adscrub.Span(nil), hit.Removed...), removed...)
+	}
+	if !resumed {
+		// Title suggestions on fresh metadata only: a resumed session keeps whatever the user made of the suggestion.
+		suggestions = applySuggestions(merged)
+		if s, found := tonePartSuggestion(merged, interactive || opts.TonePart); s != nil {
+			suggestions = append(suggestions, *s)
+		} else if found != "" && text {
+			fmt.Fprintf(out, "Series part is empty; tone's PART tag holds %q. Pass --tone-part to use it.\n", found)
+		}
+		if opts.AudnexusChapters && !interactive {
+			applyAudnexusChaptersFlag(ctx, merged)
+		}
+	}
+	fixCover(ctx, merged)
+	saveSession(merged) // after fixCover so declining still keeps its changes
+
+	if interactive {
+		// Phase 2: edit all metadata. runEditForm always returns the
+		// edited copy, even on abort/decline, so edits persist.
+		edited, accepted, err := runEditForm(ctx, cmd.InOrStdin(), out, merged, fw, mi, filesCfg, editExtras{opts: opts, suggestions: suggestions, audnexus: hit, removed: removed})
+		if err != nil {
+			return fail(statusFailed, err)
+		}
+		merged = edited
+		fixCover(ctx, merged) // edit form's cover may need resizing
+		saveSession(merged)
+		if !accepted {
+			return aborted("Aborted, progress saved. Re-run to resume (or --clean to discard).")
+		}
+	}
+
+	if interactive {
+		ab, err := promptWriteChoices(ctx, cmd.InOrStdin(), out, merged, &opts)
+		if err != nil {
+			return fail(statusFailed, err)
+		}
+		if ab {
+			return aborted("Aborted, progress saved. Re-run to resume (or --clean to discard).")
+		}
+	}
+
+	ip := buildItemPlan(ctx, merged, opts)
+	rep = newItemReport(path, ip)
+	if ip.Plan != nil {
+		rep.OutputDir = displayPath(filepath.Join(cfg.OutputDir, ip.Plan.Root))
+	}
+	gate := preWriteGate(path, ip, opts)
+
+	if opts.DryRun {
+		rep.Status = statusPlanned
+		if gate != nil {
+			rep.Error = gate.Error() // informational: a real run would refuse
+		}
+		if text {
+			if err := writePlanText(out, cfg.OutputDir, rep); err != nil {
+				return fail(statusFailed, err)
+			}
+			fmt.Fprintln(out, "Dry run: nothing written.")
+		}
+		return rep, nil
+	}
+	if gate != nil {
+		return fail(statusRefused, gate)
+	}
+
+	if !interactive && !opts.Yes {
+		summary, err := summarizeMetadata(merged, ip.Violations)
+		if err != nil {
+			return fail(statusFailed, fmt.Errorf("transform %q: %w", path, err))
+		}
+		proceed, err := confirmProceed(in, out, summarizeSuggestions(suggestions)+summary+existingTagsLine(ip))
+		if err != nil {
+			return fail(statusFailed, err)
+		}
+		if !proceed {
+			return aborted("Aborted, no files written.")
+		}
+	}
+
+	target, trash, res, err := writePlannedOutput(ctx, cmd, fw, ip, opts, path)
+	rep.Written = writtenReport(res)
+	if err != nil {
+		status := statusFailed
+		if errors.Is(err, errTargetExists) || errors.Is(err, errNoSpace) || errors.Is(err, writers.ErrRefused) {
+			status = statusRefused
+		}
+		return fail(status, fmt.Errorf("transform %q: %w", path, err))
+	}
+	rep.Status, rep.OutputDir, rep.Trash = statusWritten, displayPath(target), displayPath(trash)
+	if text {
+		fmt.Fprintf(out, "Wrote %q\n", target)
+		if trash != "" {
+			fmt.Fprintf(out, "Previous version moved to %q\n", trash)
+		}
+		writeWrittenNotes(out, rep.Written)
+	}
+
+	// Check the output as check would, print the report, and fail while a fixable violation remains.
+	cr := postCheck(ctx, fw, mi, target)
+	rep.Check = &cr.Violations
+	if text {
+		report, err := renderCheck([]checkReport{cr}, false, false)
+		if err == nil {
+			fmt.Fprintf(out, "Check of the output:\n%s\n", report)
+		}
+	}
+	if fixable := fixableFailures(cr.Violations); len(fixable) > 0 {
+		return fail(statusWritten, fmt.Errorf("transform %q: %w: %s", path, errFixableRemains, strings.Join(fixable, ", ")))
+	}
+	return rep, nil
+}
+
+// fixableFailures lists the rule ids of violations transform should have fixed: fixable and not a warning.
+func fixableFailures(vs []ruleset.Violation) []string {
+	var out []string
+	for _, v := range vs {
+		if v.Fixable && v.Severity != ruleset.SeverityWarn && !slices.Contains(out, v.Rule) {
+			out = append(out, v.Rule)
+		}
+	}
+	return out
+}
+
+// preWriteGate is the last stop before writing: refusals (Dolby remux, DRM, unmerged split), required fields still empty
+// (with --yes, or when they are why the layout cannot be planned), and an unplannable layout. nil means transform may write.
+func preWriteGate(path string, ip *itemPlan, opts transformOptions) error {
+	switch {
+	case ip.Refusal != nil:
+		return fmt.Errorf("transform: %w", ip.Refusal)
+	case len(ip.Missing) > 0 && (opts.Yes || ip.PlanErr != nil):
+		var hints []string
+		for _, f := range ip.Missing {
+			hints = append(hints, fmt.Sprintf("%s (%s)", f, missingHint(f)))
+		}
+		return fmt.Errorf("transform %q: %w: %s", path, errMissingRequired, strings.Join(hints, ", "))
+	case ip.PlanErr != nil:
+		return fmt.Errorf("transform: %w", ip.PlanErr) // plan errors already name the item
+	}
+	return nil
+}
+
+// resumeSession loads path's session for a resume. A session recording a staging dir means an earlier write was killed: that
+// directory is removed first. A stale session (the media files changed since) is ignored with a warning, so the item
+// is gathered afresh. A dry run reads the session but changes nothing.
+func resumeSession(ctx context.Context, path string, opts transformOptions) *metadata.Metadata {
+	if opts.Clean {
+		return nil
+	}
+	st, found, err := session.LoadState(ctx, cfg.SessionDir, path)
+	if err != nil {
+		logger.Warn("transform: ignoring unreadable session", "error", err)
+		return nil
+	}
+	if !found {
+		return nil
+	}
+	if st.StagingDir != "" && !opts.DryRun {
+		removeStaleStaging(ctx, cfg.OutputDir, st.StagingDir)
+		if err := session.SetStaging(ctx, cfg.SessionDir, path, nil, ""); err != nil {
+			logger.Warn("transform: could not clear the staging record", "error", err)
+		}
+	}
+	if stale, why := st.Stale(path); stale {
+		logger.Warn("transform: saved session is stale, gathering the item again", "path", path, "reason", why)
+		return nil
+	}
+	return st.Metadata
+}
+
+// writePlannedOutput writes ip into a staging dir through the engines, checks the staged layout and renames it into output_dir.
+func writePlannedOutput(ctx context.Context, cmd *cobra.Command, fw *ffmpeg.Wrapper, ip *itemPlan, opts transformOptions, itemPath string) (target, trash string, res *writers.Result, err error) {
+	size, err := inputBytes(&metadata.Metadata{Tracks: ip.Sources})
+	if err != nil {
+		return "", "", nil, err
+	}
+	spin := opts.interactive(cmd)
+	target, trash, err = stagedWrite(ctx, cfg.OutputDir, ip.Plan.Root, size, opts.Overwrite, opts.KeepFailed, stageFuncs{
+		record: func(root string) error {
+			return session.SetStaging(ctx, cfg.SessionDir, itemPath, ip.Meta, root)
+		},
+		write: func(ctx context.Context, itemDir string) error {
+			do := func(ctx context.Context) error {
+				var werr error
+				res, werr = writePlanned(ctx, fw, ip, itemDir, opts)
+				return werr
+			}
+			if spin {
+				return runSpinner(ctx, cmd.OutOrStdout(), fmt.Sprintf("Writing %d file(s) to %s…", len(ip.Plan.Files), ip.Plan.Root), do)
+			}
+			return do(ctx)
+		},
+		verify:        func(ctx context.Context, itemDir string) error { return verifyOutput(ctx, itemDir, ip) },
+		verifyFailure: isVerifyFailure,
+	})
+	return target, trash, res, err
+}
+
+// isVerifyFailure reports an engine's verification failure, whose staging copy --keep-failed keeps.
+func isVerifyFailure(err error) bool {
+	var ve *writers.VerifyError
+	return errors.As(err, &ve)
+}
+
+// writePlanned runs the engine for ip into itemDir (= the request's StagingDir): ItemEngine for an item, the merge for
+// split parts. The engines create disc subdirectories and the loose cover.jpg themselves.
+func writePlanned(ctx context.Context, fw *ffmpeg.Wrapper, ip *itemPlan, itemDir string, opts transformOptions) (*writers.Result, error) {
+	req := writers.Request{Meta: ip.Meta, Plan: ip.Plan, StagingDir: itemDir}
+	wopts := opts.writerOptions()
+	if err := wopts.Validate(); err != nil {
+		return nil, err
+	}
+	if ip.Merge {
+		parts := make([]string, len(ip.Sources))
+		for i, tr := range ip.Sources {
+			parts[i] = tr.Path
+		}
+		return engineMerge(ctx, req, parts, fw, wopts)
+	}
+	return engineWrite(ctx, req, fw, wopts)
+}
+
+// verifyPlannedFiles checks the staged item as a whole: every planned file exists and is non-empty, and nothing else was
+// written into the item directory (RULES §6 extra files). The per-file checks ran inside the engines.
+func verifyPlannedFiles(_ context.Context, itemDir string, ip *itemPlan) error {
+	dirs, files := map[string]bool{}, map[string]bool{}
+	for _, d := range ip.Plan.Dirs {
+		dirs[d] = true
+	}
+	for _, f := range ip.Plan.Files {
+		files[f.RelPath] = true
+	}
+	if ip.Plan.CoverFile != "" && len(ip.Meta.CoverImage) > 0 {
+		files[ip.Plan.CoverFile] = true
+	}
+	var problems []string
+	for rel := range files {
+		fi, err := os.Stat(filepath.Join(itemDir, filepath.FromSlash(rel)))
+		switch {
+		case err != nil:
+			problems = append(problems, "missing "+rel)
+		case fi.IsDir() || fi.Size() == 0:
+			problems = append(problems, "empty "+rel)
+		}
+	}
+	err := filepath.WalkDir(itemDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || p == itemDir {
+			return err
+		}
+		rel, _ := filepath.Rel(itemDir, p)
+		rel = filepath.ToSlash(rel)
+		if (d.IsDir() && !dirs[rel]) || (!d.IsDir() && !files[rel]) {
+			problems = append(problems, "unexpected "+rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("walk %q: %w", itemDir, err)
+	}
+	if len(problems) > 0 {
+		slices.Sort(problems)
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 func init() {
-	transformCmd.Flags().String("author", "", "comma-separated author(s), primary first")
-	transformCmd.Flags().String("title", "", "book title")
-	transformCmd.Flags().String("subtitle", "", "book subtitle")
-	transformCmd.Flags().String("publisher", "", "comma-separated publisher(s), primary first")
-	transformCmd.Flags().Int("year", 0, "publication year")
-	transformCmd.Flags().String("narrator", "", "comma-separated narrator(s), primary first")
-	transformCmd.Flags().String("genre", "", "comma-separated genre(s), primary first")
-	transformCmd.Flags().String("series", "", "series name")
-	transformCmd.Flags().String("series-part", "", "part number within --series")
-	transformCmd.Flags().String("language", "", "ISO-639-3 language code")
-	transformCmd.Flags().String("isbn", "", "ISBN")
-	transformCmd.Flags().String("asin", "", "Audible ASIN, also used for the audnexus lookup")
-	transformCmd.Flags().String("edition", "", `edition, e.g. "Abridged", "Full-Cast"`)
-	transformCmd.Flags().String("cover", "", "cover image, as a URL or local filepath")
-	transformCmd.Flags().String("source", "", "release source: WEB, CD, VINYL, or CASSETTE")
-	transformCmd.Flags().String("region", "", "audnexus region code (default us)")
-	transformCmd.Flags().BoolVar(&cleanFlag, "clean", false, "ignore and discard this item's saved session before running")
+	f := transformCmd.Flags()
+	f.String("author", "", `comma-separated author(s), primary first; write "\," for a comma inside a name`)
+	f.String("title", "", "book title")
+	f.String("subtitle", "", "book subtitle")
+	f.String("publisher", "", "comma-separated publisher(s), primary first")
+	f.Int("year", 0, "publication year")
+	f.String("narrator", "", `comma-separated narrator(s), primary first; write "\," for a comma inside a name`)
+	f.String("genre", "", "comma-separated genre(s), primary first")
+	f.String("series", "", "series name")
+	f.String("series-part", "", "part number within --series")
+	f.String("language", "", "ISO-639-3 language code")
+	f.String("isbn", "", "ISBN")
+	f.String("asin", "", "Audible ASIN, also used for the audnexus lookup")
+	f.String("edition", "", `edition, e.g. "Abridged", "Full-Cast"`)
+	f.String("cover", "", "cover image, as a URL or local filepath")
+	f.String("source", "", "release source: WEB, CD, VINYL, or CASSETTE")
+	f.String("region", "", "audnexus region code (default us)")
+	f.BoolVar(&cleanFlag, "clean", false, "ignore and discard this item's saved session before running")
+
+	f.BoolP("yes", "y", false, "accept recommended values without prompting; refuses to write while a required field is empty")
+	f.Bool("dry-run", false, "print the planned layout, names, tags and planned-output violations, then exit without writing")
+	f.Bool("json", false, "print a machine-readable plan/result instead of text")
+	f.Bool("merge", false, "join split M4B/M4A parts losslessly into one M4B")
+	f.Bool("fix-flac-md5", false, "re-encode FLAC losslessly when its STREAMINFO MD5 is missing or wrong")
+	f.Bool("audnexus-chapters", false, "use audnexus chapters when the file duration matches the audnexus runtime")
+	f.Bool("tone-part", false, "fill an empty series part from tone's PART tag (the editor offers it without this flag)")
+	f.Bool("overwrite", false, "replace an existing output directory (the old one moves to .zentag-trash-<time>)")
+	f.Bool("force-remux", false, "allow the ffmpeg normalise remux on Dolby (E-AC-3/AC-3/TrueHD/AC-4) audio")
+	f.Bool("keep-failed", false, "keep the staging copy when output verification fails")
+	f.Bool("refresh", false, "ignore cached audnexus responses")
+	f.Bool("deep", false, "also decode the written audio fully during verification")
 	rootCmd.AddCommand(transformCmd)
 }
 
@@ -291,21 +593,6 @@ func fixCover(ctx context.Context, merged *metadata.Metadata) {
 		merged.CoverImage = fixed
 		merged.CoverMIME = "image/jpeg"
 	}
-}
-
-// loadSession returns (session, true), or (nil, false) if missing or
-// --clean. An unreadable session warns and is treated as absent, a
-// corrupt file must never block a run.
-func loadSession(ctx context.Context, path string) (*metadata.Metadata, bool) {
-	if cleanFlag {
-		return nil, false
-	}
-	sm, found, err := session.Load(ctx, cfg.SessionDir, path)
-	if err != nil {
-		logger.Warn("transform: ignoring unreadable session", "error", err)
-		return nil, false
-	}
-	return sm, found
 }
 
 // applyUserOverrides copies src's set fields (from userArgsFromFlags)
@@ -356,16 +643,38 @@ func applyUserOverrides(dst, src *metadata.Metadata) {
 	}
 }
 
+// splitCSV splits a user-typed list on commas; "\," is a comma inside a name ("Martin Luther King\, Jr.").
 func splitCSV(s string) []string {
-	parts := strings.Split(s, ",")
 	var out []string
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
+	var cur strings.Builder
+	flush := func() {
+		if p := strings.TrimSpace(cur.String()); p != "" {
 			out = append(out, p)
 		}
+		cur.Reset()
 	}
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '\\' && i+1 < len(s) && s[i+1] == ',':
+			cur.WriteByte(',')
+			i++
+		case s[i] == ',':
+			flush()
+		default:
+			cur.WriteByte(s[i])
+		}
+	}
+	flush()
 	return out
+}
+
+// joinCSV is splitCSV's inverse for display in a form: a comma inside a value is written "\,".
+func joinCSV(vs []string) string {
+	esc := make([]string, len(vs))
+	for i, v := range vs {
+		esc[i] = strings.ReplaceAll(v, ",", `\,`)
+	}
+	return strings.Join(esc, ", ")
 }
 
 // userArgsFromFlags builds the user-args Metadata source (highest
@@ -428,7 +737,7 @@ func userArgsFromFlags(ctx context.Context, cmd *cobra.Command) (*metadata.Metad
 	}
 	if f.Changed("cover") {
 		s, _ := f.GetString("cover")
-		img, mime, err := cover.Load(ctx, s)
+		img, mime, err := loadCover(ctx, s)
 		if err != nil {
 			return nil, fmt.Errorf("transform: load cover %q: %w", s, err)
 		}
@@ -438,20 +747,33 @@ func userArgsFromFlags(ctx context.Context, cmd *cobra.Command) (*metadata.Metad
 	return meta, nil
 }
 
+// errOfflineURL: offline mode (config offline / ZENTAG_OFFLINE) never fetches a cover URL.
+var errOfflineURL = errors.New("offline: cover URLs are not fetched; pass a local file")
+
+// loadCover is cover.Load that refuses URLs while offline, so an offline run makes no network request at all.
+func loadCover(ctx context.Context, src string) ([]byte, string, error) {
+	if cfg.IsOffline() {
+		if l := strings.ToLower(strings.TrimSpace(src)); strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://") {
+			return nil, "", errOfflineURL
+		}
+	}
+	return cover.Load(ctx, src)
+}
+
 // gatherFileMeta runs files.GatherGreedy, retrying with a user-supplied
 // part-number regexp on *files.PartNumberError. A declined/aborted
 // prompt (or non-interactive run) surfaces the original gather error
 // instead of looping forever.
-func gatherFileMeta(ctx context.Context, cmd *cobra.Command, fw *ffmpeg.Wrapper, mi *mediainfo.Wrapper, path string) (*metadata.Metadata, error) {
+func gatherFileMeta(ctx context.Context, cmd *cobra.Command, interactive bool, fw *ffmpeg.Wrapper, mi *mediainfo.Wrapper, path string) (*metadata.Metadata, error) {
 	var partNumberRe *regexp.Regexp
 	for {
-		fileMeta, err := files.GatherGreedy(ctx, fw, mi, path, partNumberRe)
+		fileMeta, err := gatherGreedy(ctx, fw, mi, path, partNumberRe)
 		if err == nil {
 			return fileMeta, nil
 		}
 
 		var partErr *files.PartNumberError
-		if !errors.As(err, &partErr) || !isInteractive(cmd) {
+		if !errors.As(err, &partErr) || !interactive {
 			return nil, err
 		}
 		re, promptErr := promptPartNumberRegex(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), path)
@@ -463,6 +785,27 @@ func gatherFileMeta(ctx context.Context, cmd *cobra.Command, fw *ffmpeg.Wrapper,
 		}
 		partNumberRe = re
 	}
+}
+
+// folderEdition is the Edition token of the item's folder name ("" when the folder is not a RULES §3 name for meta with an
+// edition added): tags have no edition field, so it would otherwise be lost from the output name.
+func folderEdition(ctx context.Context, meta *metadata.Metadata, path string) string {
+	dir, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	if fi, err := os.Stat(dir); err != nil {
+		return ""
+	} else if !fi.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+	probe := *meta
+	probe.OriginalPath = dir
+	if probe.Source == "" {
+		probe.Source = metadata.ReleaseSourceWEB
+	}
+	ed, _ := naming.DetectEdition(ctx, namingMeta(&probe), filepath.Base(dir))
+	return ed
 }
 
 // resolveASIN: --asin flag if set, else fileMeta's ASIN, else "" (no lookup).
@@ -513,6 +856,18 @@ func promptConflicts(in *bufio.Scanner, out io.Writer, conflicts []metadata.Conf
 	return choices, nil
 }
 
+// summarizeSuggestions lists title suggestions for the text confirmation; "" when there are none.
+func summarizeSuggestions(s []suggestion) string {
+	if len(s) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, x := range s {
+		fmt.Fprintf(&b, "Suggested %s: %q (was %q; %s)\n", x.Field, x.To, x.From, x.Why)
+	}
+	return b.String()
+}
+
 func summarizeMetadata(meta *metadata.Metadata, violations []ruleset.Violation) (string, error) {
 	report, err := formatReport(violations, false)
 	if err != nil {
@@ -520,13 +875,13 @@ func summarizeMetadata(meta *metadata.Metadata, violations []ruleset.Violation) 
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "Author: %s\n", strings.Join(meta.Author, ", "))
+	fmt.Fprintf(&b, "Author: %s\n", joinCSV(meta.Author))
 	fmt.Fprintf(&b, "Title: %s\n", meta.Title)
 	if meta.Subtitle != "" {
 		fmt.Fprintf(&b, "Subtitle: %s\n", meta.Subtitle)
 	}
 	fmt.Fprintf(&b, "Year: %d\n", meta.Year)
-	fmt.Fprintf(&b, "Narrator: %s\n", strings.Join(meta.Narrator, ", "))
+	fmt.Fprintf(&b, "Narrator: %s\n", joinCSV(meta.Narrator))
 	fmt.Fprintf(&b, "Language: %s\n", meta.Language)
 	if meta.Edition != "" {
 		fmt.Fprintf(&b, "Edition: %s\n", meta.Edition)
@@ -556,40 +911,4 @@ func confirmProceed(in *bufio.Scanner, out io.Writer, summary string) (bool, err
 	}
 	answer := strings.ToLower(strings.TrimSpace(in.Text()))
 	return answer == "y" || answer == "yes", nil
-}
-
-// dispatchWrite picks the engine by meta.Tracks[0]'s Container/Codec
-// (RULES.md §3). M4B embeds its cover in-container; MP3/FLAC get a
-// loose cover.jpg/png per RULES.md §8.
-func dispatchWrite(ctx context.Context, fw *ffmpeg.Wrapper, meta *metadata.Metadata, outputDir string, trackNames []string) error {
-	if len(meta.Tracks) == 0 {
-		return fmt.Errorf("transform: dispatchWrite: metadata has no tracks")
-	}
-	track := meta.Tracks[0]
-
-	var err error
-	switch {
-	case track.Container == "M4B":
-		err = writeM4B(ctx, fw, meta, outputDir, trackNames)
-	case track.Codec == "MP3":
-		err = MP3Engine.Write(ctx, fw, meta, outputDir, trackNames)
-	case track.Codec == "FLAC":
-		err = FLACEngine.Write(ctx, fw, meta, outputDir, trackNames)
-	default:
-		return fmt.Errorf("transform: unsupported container/codec %q/%q", track.Container, track.Codec)
-	}
-	if err != nil {
-		return err
-	}
-
-	if track.Container != "M4B" && len(meta.CoverImage) > 0 {
-		name := "cover.jpg"
-		if meta.CoverMIME == "image/png" {
-			name = "cover.png"
-		}
-		if err := os.WriteFile(filepath.Join(outputDir, name), meta.CoverImage, 0o644); err != nil {
-			return fmt.Errorf("transform: write loose cover: %w", err)
-		}
-	}
-	return nil
 }

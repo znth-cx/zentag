@@ -18,7 +18,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The release binary is pure Go (embedded TagLib wasm under wazero); CI must prove it stays that way.
+  CGO_ENABLED: "0"
+
 jobs:
+  # Unit and library tests: Go only, no external tools. Includes TestWasmProvenance.
   test:
     strategy:
       fail-fast: false
@@ -32,23 +37,114 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Integration tests need these; they self-skip when absent (Windows runner).
-      - name: Install ffmpeg and mediainfo
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg mediainfo
-
-      - name: Install ffmpeg and mediainfo (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg mediainfo
-
       - name: go vet
         run: go vet ./...
+
+      # integration/fixtures tests are not all run here, but they must keep compiling.
+      - name: go vet (integration, fixtures tags)
+        run: go vet -tags "integration fixtures" ./...
 
       - name: go build
         run: go build ./...
 
       - name: go test
         run: go test ./...
+
+      # The embedded taglib.wasm must be the one UPSTREAM.md records; CI never rebuilds it.
+      - name: wasm provenance
+        run: go test -count=1 -run '^TestWasmProvenance$' -v ./internal/taglib
+
+  # Integration tests need ffmpeg/ffprobe/MediaInfo (and mutagen for the third-party writer fixtures). The tests skip
+  # when a tool is missing; here every tool is installed, so a "required tools missing" skip fails the job.
+  # -tags fixtures needs an external TagLib test corpus and is not run in CI.
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Ubuntu's own mediainfo package predates 25.07, which General.Cover visibility needs, so use MediaArea's repo.
+      - name: Install ffmpeg and mediainfo (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          wget -q https://mediaarea.net/repo/deb/repo-mediaarea_1.0-27_all.deb
+          sudo dpkg -i repo-mediaarea_1.0-27_all.deb
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg mediainfo
+
+      - name: Install ffmpeg and mediainfo (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg media-info
+
+      - name: Install ffmpeg and mediainfo (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg mediainfo-cli -y --no-progress
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      # A venv keeps mid3v2 next to the interpreter, where the MP3 visibility test looks for it, on every OS.
+      - name: Install mutagen
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ "$RUNNER_OS" = Windows ]; then py="$RUNNER_TEMP/venv/Scripts/python.exe"; else py="$RUNNER_TEMP/venv/bin/python"; fi
+          "$py" -m pip install --disable-pip-version-check -q mutagen
+          "$py" -I -c "import mutagen; print('mutagen', mutagen.version_string)"
+          echo "PYTHON=$py" >> "$GITHUB_ENV"
+
+      - name: Tool versions
+        run: |
+          ffmpeg -hide_banner -version | sed -n 1p
+          ffprobe -hide_banner -version | sed -n 1p
+          mediainfo --Version
+
+      # Fails on a missing tool, MediaInfo < 25.07 or a broken TagLib round trip.
+      - name: zentag doctor
+        run: go run ./cmd/cli doctor
+
+      - name: go test -tags integration
+        run: |
+          set -o pipefail
+          status=0
+          go test -tags integration -v ./... 2>&1 | tee "$RUNNER_TEMP/integration.log" || status=$?
+          if grep -E 'required tools missing|no python with mutagen' "$RUNNER_TEMP/integration.log"; then
+            echo "::error::an integration test skipped because a tool CI installs was not found"
+            exit 1
+          fi
+          exit $status
+
+  # Fuzz smoke for the isobmff walker: it parses untrusted files before TagLib touches them.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: FuzzWalk (30s)
+        run: go test -run='^$' -fuzz=FuzzWalk -fuzztime=30s ./core/isobmff
+
+      # A crasher lands in testdata/fuzz/FuzzWalk; keep it so it can be committed as a regression seed.
+      - name: Upload crashers
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-crashers
+          path: core/isobmff/testdata/fuzz
+          if-no-files-found: ignore
 
   # Call-graph-aware CVE scan; complements dependabot alerts.
   govulncheck:
@@ -62,10 +158,45 @@ jobs:
 
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
+  # Every goreleaser target must build with CGO_ENABLED=0 and embed taglib.wasm.
+  cross-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: go build ${{ matrix.goos }}/${{ matrix.goarch }}
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go build -trimpath -o "$RUNNER_TEMP/zentag-bin" ./cmd/cli
+
+      # go:embed failures are build errors, but check the bytes anyway: a stale or empty taglib.wasm would still link.
+      - name: taglib.wasm embedded
+        run: |
+          python3 -I -c 'import sys; w = open(sys.argv[1], "rb").read(); b = open(sys.argv[2], "rb").read(); sys.exit(0 if len(w) > 0 and w in b else "taglib.wasm not embedded")' \
+            internal/taglib/taglib.wasm "$RUNNER_TEMP/zentag-bin"
+
   goreleaser-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # goreleaser's before-hook runs go mod tidy; a release from an untidy tree would fail on a dirty git state.
+      - name: go mod tidy is clean
+        run: go mod tidy -diff
 
       - uses: goreleaser/goreleaser-action@v7
         with:

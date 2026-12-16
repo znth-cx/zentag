@@ -14,13 +14,8 @@ func CheckSource(meta *metadata.Metadata) []Violation {
 	}
 
 	if meta.Source == "" {
-		return []Violation{
-			{
-				Rule:     "source",
-				Severity: SeverityTrumpable,
-				Message:  "source field is empty",
-			},
-		}
+		return []Violation{newViolation(RuleSource, SeverityTrumpable, "source field is empty").
+			withHint("RULES §3 Source: WEB, CD, VINYL or CASSETTE (zentag transform defaults to WEB)")}
 	}
 
 	allowedSources := map[metadata.ReleaseSource]bool{
@@ -33,8 +28,9 @@ func CheckSource(meta *metadata.Metadata) []Violation {
 	if !allowedSources[meta.Source] {
 		return []Violation{
 			{
-				Rule:     "source",
+				Rule:     RuleSource,
 				Severity: SeverityTrumpable,
+				Fixable:  true,
 				Message:  fmt.Sprintf("invalid source %q: must be one of %s", meta.Source, strings.Join([]string{string(metadata.ReleaseSourceWEB), string(metadata.ReleaseSourceCD), string(metadata.ReleaseSourceVinyl), string(metadata.ReleaseSourceCassette)}, ", ")),
 			},
 		}

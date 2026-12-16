@@ -4,6 +4,7 @@ package metadata
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -162,11 +163,10 @@ func Merge(ctx context.Context, sources ...*Metadata) (*Metadata, []Conflict) {
 	for _, s := range active {
 		if len(s.Tracks) > 0 {
 			// clone Tracks and per-track Chapters so editing merged never touches source
-			merged.Tracks = slices.Clone(s.Tracks)
-			for i := range merged.Tracks {
-				merged.Tracks[i].Chapters = slices.Clone(merged.Tracks[i].Chapters)
-			}
+			merged.Tracks = cloneTracks(s.Tracks)
 			merged.OriginalPath = s.OriginalPath
+			merged.Discs = s.Discs
+			merged.DiscLayout = s.DiscLayout
 			break
 		}
 	}
@@ -176,9 +176,45 @@ func Merge(ctx context.Context, sources ...*Metadata) (*Metadata, []Conflict) {
 			break
 		}
 	}
+	// file facts (provenance, raw items, cover count) describe one file read; take them from one source, never mixed
+	for _, s := range active {
+		if len(s.Provenance) > 0 || len(s.FileTags) > 0 || s.CoverCount > 0 {
+			merged.Provenance = maps.Clone(s.Provenance)
+			merged.FileTags = slices.Clone(s.FileTags)
+			merged.CoverCount = s.CoverCount
+			break
+		}
+	}
+	for _, s := range active {
+		if s.Audnexus != nil {
+			a := *s.Audnexus
+			a.Chapters = slices.Clone(a.Chapters)
+			merged.Audnexus = &a
+			break
+		}
+	}
 
 	slog.DebugContext(ctx, "metadata: merge complete", "conflicts", len(conflicts))
 	return merged, conflicts
+}
+
+// cloneTracks deep-copies tracks so editing merged never touches the source's chapter or kind slices.
+func cloneTracks(tracks []Track) []Track {
+	out := slices.Clone(tracks)
+	for i := range out {
+		out[i].Chapters = slices.Clone(out[i].Chapters)
+		out[i].NeroChapters = slices.Clone(out[i].NeroChapters)
+		out[i].ChapterKinds = slices.Clone(out[i].ChapterKinds)
+		if out[i].FLACMD5Match != nil {
+			v := *out[i].FLACMD5Match
+			out[i].FLACMD5Match = &v
+		}
+		if out[i].Atmos != nil {
+			v := *out[i].Atmos
+			out[i].Atmos = &v
+		}
+	}
+	return out
 }
 
 // ApplyResolutions applies choices to conflicts on merged, filling in every conflicted field; a missing choice uses Recommended, -1 omits the field (zero value).

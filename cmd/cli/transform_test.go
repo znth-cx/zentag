@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -17,28 +18,71 @@ import (
 	"github.com/znth-cx/zentag/core/mediainfo"
 	"github.com/znth-cx/zentag/core/metadata"
 	"github.com/znth-cx/zentag/core/naming"
+	"github.com/znth-cx/zentag/core/plan"
 	"github.com/znth-cx/zentag/core/ruleset"
 	"github.com/znth-cx/zentag/core/session"
 	"github.com/znth-cx/zentag/core/sources/audnexus"
+	"github.com/znth-cx/zentag/core/tagwrite"
+	"github.com/znth-cx/zentag/core/writers"
+	"github.com/znth-cx/zentag/internal/config"
 	"github.com/znth-cx/zentag/internal/logging"
 )
 
-func TestTransformCmd_RequiresExactlyOneArg(t *testing.T) {
+func TestTransformCmd_RequiresAtLeastOneArg(t *testing.T) {
 	assert.Error(t, transformCmd.Args(transformCmd, []string{}))
-	assert.Error(t, transformCmd.Args(transformCmd, []string{"one", "two"}))
+	assert.NoError(t, transformCmd.Args(transformCmd, []string{"one", "two"}), "several paths, processed sequentially")
 	assert.NoError(t, transformCmd.Args(transformCmd, []string{"/path/to/item"}))
 }
 
-// stubWriteM4B: fake writeM4B drops a placeholder file, so routing/
-// session/naming tests don't need a real mp4tag-openable fixture
-// (M4BEngine has its own tests for that pipeline).
-func stubWriteM4B(t *testing.T) {
+// fakeEngineCalls records what the fake engines were asked to write.
+type fakeEngineCalls struct {
+	requests []writers.Request
+	parts    [][]string
+	opts     []writers.Options
+}
+
+// stubWriteM4B fakes the engines (ItemEngine.Write / Merge): every planned file gets placeholder bytes and the loose
+// cover is written, inside the request's StagingDir, so routing/session/naming tests need no real media. It also makes the
+// post-write check report a clean item.
+func stubWriteM4B(t *testing.T) *fakeEngineCalls {
 	t.Helper()
-	orig := writeM4B
-	writeM4B = func(_ context.Context, _ *ffmpeg.Wrapper, _ *metadata.Metadata, outputDir string, trackNames []string) error {
-		return os.WriteFile(filepath.Join(outputDir, trackNames[0]+".m4b"), []byte("fake-m4b"), 0o644)
+	calls := &fakeEngineCalls{}
+	write := func(req writers.Request, opts writers.Options) (*writers.Result, error) {
+		calls.requests = append(calls.requests, req)
+		calls.opts = append(calls.opts, opts)
+		if err := writers.MakeDirs(req); err != nil {
+			return nil, err
+		}
+		res := &writers.Result{}
+		for _, f := range req.Plan.Files {
+			p := req.OutputPath(f)
+			if err := os.WriteFile(p, []byte("fake-audio"), 0o644); err != nil {
+				return nil, err
+			}
+			res.Files = append(res.Files, writers.FileResult{Track: f.Track, Path: p})
+		}
+		if req.Plan.CoverFile != "" && len(req.Meta.CoverImage) > 0 {
+			p := filepath.Join(req.StagingDir, req.Plan.CoverFile)
+			if err := os.WriteFile(p, []byte("jpg"), 0o644); err != nil {
+				return nil, err
+			}
+			res.CoverPath = p
+		}
+		return res, nil
 	}
-	t.Cleanup(func() { writeM4B = orig })
+	oldW, oldM, oldC := engineWrite, engineMerge, postCheck
+	engineWrite = func(_ context.Context, req writers.Request, _ *ffmpeg.Wrapper, opts writers.Options) (*writers.Result, error) {
+		return write(req, opts)
+	}
+	engineMerge = func(_ context.Context, req writers.Request, parts []string, _ *ffmpeg.Wrapper, opts writers.Options) (*writers.Result, error) {
+		calls.parts = append(calls.parts, parts)
+		return write(req, opts)
+	}
+	postCheck = func(_ context.Context, _ *ffmpeg.Wrapper, _ *mediainfo.Wrapper, dir string) checkReport {
+		return checkReport{Path: dir, Violations: []ruleset.Violation{}}
+	}
+	t.Cleanup(func() { engineWrite, engineMerge, postCheck = oldW, oldM, oldC })
+	return calls
 }
 
 func setTransformFlag(t *testing.T, name, value string) {
@@ -263,84 +307,55 @@ func TestSummarizeMetadata_CoverPresentShowsMIMEAndSize(t *testing.T) {
 	assert.Contains(t, summary, "Cover: found (image/jpeg, 5 bytes)")
 }
 
-func TestDispatchWrite_M4BUsesM4BEngine(t *testing.T) {
-	stubWriteM4B(t)
-	fr := &fakeTransformFfmpegRunner{}
-	fw := &ffmpeg.Wrapper{BinPath: "ffmpeg", Runner: fr}
-	meta := &metadata.Metadata{
-		Title:  "Some Book",
-		Tracks: []metadata.Track{{Path: "book.m4b", Container: "M4B", Codec: "AAC", Bitrate: 64}},
-	}
+func TestWritePlanned_RoutesToItemEngineWithOptions(t *testing.T) {
+	calls := stubWriteM4B(t)
+	meta := &metadata.Metadata{Title: "Some Book", CoverImage: []byte{1}, Tracks: []metadata.Track{
+		{Path: "a.mp3", Codec: "MP3", PartNumber: 1}, {Path: "b.mp3", Codec: "MP3", PartNumber: 2}}}
+	p := &plan.Plan{Root: "R", Layout: plan.LayoutMulti, CoverFile: "cover.jpg",
+		Files: []plan.File{{Track: 0, RelPath: "1. a.mp3"}, {Track: 1, RelPath: "2. b.mp3"}}}
 	dir := t.TempDir()
+	opts := transformOptions{ChapterWriter: "ffmpeg", EmbedCoverMultifile: true, ForceRemux: true, FixFLACMD5: true, KeepFailed: true, Deep: true,
+		ExtraTags: tagwrite.ExtraTags{MP3: []string{"TXXX:NOTE=x"}}}
 
-	err := dispatchWrite(context.Background(), fw, meta, dir, []string{"Some Book"})
+	res, err := writePlanned(context.Background(), nil, &itemPlan{Meta: meta, Plan: p, Sources: meta.Tracks}, dir, opts)
 	require.NoError(t, err)
-	assert.FileExists(t, filepath.Join(dir, "Some Book.m4b"))
-}
-
-func TestDispatchWrite_M4BWithCoverWritesNoLooseCoverFile(t *testing.T) {
-	stubWriteM4B(t)
-	fr := &fakeTransformFfmpegRunner{}
-	fw := &ffmpeg.Wrapper{BinPath: "ffmpeg", Runner: fr}
-	meta := &metadata.Metadata{
-		Title:      "Some Book",
-		CoverImage: []byte{1, 2, 3},
-		CoverMIME:  "image/jpeg",
-		Tracks:     []metadata.Track{{Path: "book.m4b", Container: "M4B", Codec: "AAC", Bitrate: 64}},
-	}
-	dir := t.TempDir()
-
-	err := dispatchWrite(context.Background(), fw, meta, dir, []string{"Some Book"})
-	require.NoError(t, err)
-	assert.FileExists(t, filepath.Join(dir, "Some Book.m4b"))
-	assert.NoFileExists(t, filepath.Join(dir, "cover.jpg"), "M4B embeds its cover, dispatchWrite must not also write a loose one")
-}
-
-func TestDispatchWrite_MP3WritesLooseCoverWhenPresent(t *testing.T) {
-	fr := &fakeTransformFfmpegRunner{}
-	fw := &ffmpeg.Wrapper{BinPath: "ffmpeg", Runner: fr}
-	meta := &metadata.Metadata{
-		Title:      "Some Book",
-		CoverImage: []byte{1, 2, 3},
-		CoverMIME:  "image/jpeg",
-		Tracks: []metadata.Track{
-			{Path: "part1.mp3", Container: "", Codec: "MP3", Bitrate: 128},
-			{Path: "part2.mp3", Container: "", Codec: "MP3", Bitrate: 128},
-		},
-	}
-	dir := t.TempDir()
-
-	err := dispatchWrite(context.Background(), fw, meta, dir, []string{"001. Chapter One", "002. Chapter Two"})
-	require.NoError(t, err)
-	assert.FileExists(t, filepath.Join(dir, "001. Chapter One.mp3"))
-	assert.FileExists(t, filepath.Join(dir, "002. Chapter Two.mp3"))
+	require.Len(t, calls.requests, 1)
+	assert.Equal(t, dir, calls.requests[0].StagingDir, "engines write into the staging item dir")
+	assert.Same(t, p, calls.requests[0].Plan)
+	assert.Equal(t, writers.Options{ChapterWriter: "ffmpeg", EmbedCoverMultifile: true, ForceRemux: true, FixFLACMD5: true, KeepFailed: true, Deep: true,
+		ExtraTags: tagwrite.ExtraTags{MP3: []string{"TXXX:NOTE=x"}}}, calls.opts[0])
+	assert.Empty(t, calls.parts)
+	assert.Len(t, res.Files, 2)
 	assert.FileExists(t, filepath.Join(dir, "cover.jpg"))
 }
 
-func TestDispatchWrite_FLACNoCoverWritesNoLooseCoverFile(t *testing.T) {
-	fr := &fakeTransformFfmpegRunner{}
-	fw := &ffmpeg.Wrapper{BinPath: "ffmpeg", Runner: fr}
-	meta := &metadata.Metadata{
-		Title:  "Some Book",
-		Tracks: []metadata.Track{{Path: "part1.flac", Container: "", Codec: "FLAC", Bitrate: 1000}},
-	}
-	dir := t.TempDir()
-
-	err := dispatchWrite(context.Background(), fw, meta, dir, []string{"001. Chapter One"})
+func TestWritePlanned_MergeSendsPartsInOrder(t *testing.T) {
+	calls := stubWriteM4B(t)
+	sources := []metadata.Track{{Path: "p1.m4b", Container: "M4B"}, {Path: "p2.m4b", Container: "M4B"}}
+	merged := &metadata.Metadata{Tracks: []metadata.Track{{Path: "p1.m4b", Container: "M4B"}}}
+	p := &plan.Plan{Root: "R", Layout: plan.LayoutSingle, Files: []plan.File{{Track: 0, RelPath: "R.m4b"}}}
+	_, err := writePlanned(context.Background(), nil, &itemPlan{Meta: merged, Plan: p, Merge: true, Sources: sources}, t.TempDir(), transformOptions{})
 	require.NoError(t, err)
-	assert.NoFileExists(t, filepath.Join(dir, "cover.jpg"))
-	assert.NoFileExists(t, filepath.Join(dir, "cover.png"))
+	assert.Equal(t, [][]string{{"p1.m4b", "p2.m4b"}}, calls.parts)
 }
 
-func TestDispatchWrite_UnsupportedContainerCodecErrors(t *testing.T) {
-	fr := &fakeTransformFfmpegRunner{}
-	fw := &ffmpeg.Wrapper{BinPath: "ffmpeg", Runner: fr}
-	meta := &metadata.Metadata{
-		Tracks: []metadata.Track{{Path: "part1.wav", Container: "", Codec: "PCM", Bitrate: 1000}},
-	}
-
-	err := dispatchWrite(context.Background(), fw, meta, t.TempDir(), []string{"001. Chapter One"})
+func TestWritePlanned_InvalidChapterWriter(t *testing.T) {
+	stubWriteM4B(t)
+	p := &plan.Plan{Root: "R", Files: []plan.File{{RelPath: "R.m4b"}}}
+	_, err := writePlanned(context.Background(), nil, &itemPlan{Meta: &metadata.Metadata{Tracks: []metadata.Track{{Container: "M4B"}}}, Plan: p},
+		t.TempDir(), transformOptions{ChapterWriter: "mp4box"})
 	assert.Error(t, err)
+}
+
+func TestFixableFailures(t *testing.T) {
+	vs := []ruleset.Violation{
+		{Rule: "naming", Severity: ruleset.SeverityTrumpable, Fixable: true},
+		{Rule: "naming", Severity: ruleset.SeverityTrumpable, Fixable: true},
+		{Rule: "isbn_prefer_13", Severity: ruleset.SeverityWarn, Fixable: true},
+		{Rule: "bitrate", Severity: ruleset.SeverityUpgradable, Fixable: false},
+	}
+	assert.Equal(t, []string{"naming"}, fixableFailures(vs), "only fixable non-warn findings fail transform")
+	assert.Empty(t, fixableFailures(nil))
 }
 
 // fakeTransformFfmpegRunner: chapter calls return chaptersJSON; a
@@ -557,9 +572,39 @@ func TestTransformCmd_RunE_GatherErrorPropagates(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// Disc releases are out of scope: transform refuses both layouts before gathering and writes nothing.
+func TestTransformCmd_RunE_RefusesDiscReleases(t *testing.T) {
+	logger = logging.New(false)
+	for name, files := range map[string][]string{
+		"disc files": {"Disc 1.m4b", "Disc 2.m4b"},
+		"disc dirs":  {filepath.Join("Disc 1", "01.mp3"), filepath.Join("Disc 2", "01.mp3"), "cover.jpg"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTransformTestConfig(t)
+			root := filepath.Join(t.TempDir(), "Book")
+			for _, f := range files {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, f)), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(root, f), []byte("x"), 0o644))
+			}
+			var out bytes.Buffer
+			transformCmd.SetContext(context.Background())
+			transformCmd.SetOut(&out)
+			transformCmd.SetIn(strings.NewReader("y\n"))
+
+			err := transformCmd.RunE(transformCmd, []string{root})
+			require.Error(t, err)
+			assert.ErrorIs(t, err, errDiscRelease)
+			entries, err := os.ReadDir(cfg.OutputDir)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "a refused disc release writes nothing")
+		})
+	}
+}
+
 func TestTransformCmd_RunE_AudnexusMergeApplied(t *testing.T) {
 	logger = logging.New(false)
 	setTransformTestConfig(t)
+	t.Setenv(config.OfflineEnv, "") // the shared test config sets it; this test needs the (fake) lookup
 	filePath, _ := transformM4BFixture(t)
 	setTransformFlag(t, "asin", "B0TESTASIN")
 
@@ -625,4 +670,23 @@ type fakeAudnexusHTTPClient struct {
 
 func (f *fakeAudnexusHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	return f.do(req)
+}
+
+func TestFolderEdition(t *testing.T) {
+	meta := func() *metadata.Metadata { m := expectedM4BMeta(); m.Source = ""; return m }
+	base := "Test Author - Test Book (2020) ENG%s {Test Narrator} [WEB] M4B AAC 64kbps"
+	for _, tt := range []struct{ name, dir, want string }{
+		{"edition in the folder name", fmt.Sprintf(base, " Full-Cast"), "Full-Cast"},
+		{"no edition", fmt.Sprintf(base, ""), ""},
+		{"unrelated folder", "rips", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), tt.dir)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			file := filepath.Join(dir, "book.m4b")
+			require.NoError(t, os.WriteFile(file, nil, 0o644))
+			assert.Equal(t, tt.want, folderEdition(context.Background(), meta(), dir))
+			assert.Equal(t, tt.want, folderEdition(context.Background(), meta(), file), "a single file uses its folder")
+		})
+	}
 }

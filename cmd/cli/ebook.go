@@ -37,7 +37,7 @@ var ebookCmd = &cobra.Command{
 }
 
 func init() {
-	ebookCmd.Flags().String("author", "", "comma-separated author(s), primary first")
+	ebookCmd.Flags().String("author", "", `comma-separated author(s), primary first; write "\," for a comma inside a name`)
 	ebookCmd.Flags().String("title", "", "book title")
 	ebookCmd.Flags().Int("year", 0, "publication year")
 	ebookCmd.Flags().String("isbn", "", "ISBN")

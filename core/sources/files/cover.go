@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/znth-cx/zentag/core/ffmpeg"
+	"github.com/znth-cx/zentag/core/metadata"
 )
 
 var looseCoverNames = []string{"cover.jpg", "cover.jpeg", "cover.png"}
@@ -49,28 +50,33 @@ func coverPixelCount(data []byte) int {
 	return cfg.Width * cfg.Height
 }
 
-// selectCover picks path's cover by comparing embedded (first track) vs loose file, keeping the larger; embedded wins ties. For single-file M4B, this fallback is essential.
-func selectCover(ctx context.Context, fw *ffmpeg.Wrapper, dir string, isMultiFile bool, primaryTrackPath string) ([]byte, string, error) {
-	embeddedImage, embeddedMIME, err := fw.ReadCover(ctx, primaryTrackPath)
-	if err != nil {
-		return nil, "", err
+// selectItemCover sets meta's cover: the embedded image of the first file (TagLib: covr, APIC, PICTURE; ffmpeg when TagLib could not
+// read the file) against a loose cover.jpg/jpeg/png in the item root, keeping the larger; embedded wins ties. For a single-file M4B the
+// loose fallback is what transform embeds.
+func selectItemCover(ctx context.Context, fw *ffmpeg.Wrapper, meta *metadata.Metadata, layout *Layout, first fileFacts) error {
+	var embedded []byte
+	var embeddedMIME string
+	switch {
+	case first.tags != nil:
+		if len(first.tags.Covers) > 0 {
+			embedded, embeddedMIME = first.tags.Covers[0].Data, first.tags.Covers[0].MIME
+		}
+	case fw != nil:
+		img, mime, err := fw.ReadCover(ctx, first.mf.Path)
+		if err != nil {
+			return err
+		}
+		embedded, embeddedMIME = img, mime
 	}
 
-	looseDir := dir
-	if !isMultiFile {
-		looseDir = filepath.Dir(primaryTrackPath)
+	loose := findLooseCover(layout.Root)
+	switch {
+	case loose == nil:
+		meta.CoverImage, meta.CoverMIME = embedded, embeddedMIME
+	case embedded == nil || coverPixelCount(loose) > coverPixelCount(embedded):
+		meta.CoverImage, meta.CoverMIME = loose, http.DetectContentType(loose)
+	default:
+		meta.CoverImage, meta.CoverMIME = embedded, embeddedMIME
 	}
-
-	looseImage := findLooseCover(looseDir)
-	if looseImage == nil {
-		return embeddedImage, embeddedMIME, nil
-	}
-	if embeddedImage == nil {
-		return looseImage, http.DetectContentType(looseImage), nil
-	}
-
-	if coverPixelCount(looseImage) > coverPixelCount(embeddedImage) {
-		return looseImage, http.DetectContentType(looseImage), nil
-	}
-	return embeddedImage, embeddedMIME, nil
+	return nil
 }

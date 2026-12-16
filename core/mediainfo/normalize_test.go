@@ -95,7 +95,17 @@ func TestNormalizeAudioFormat_UnknownFormatErrors(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUnsupportedAudioFormat)
 }
 
-func TestNormalizeAudioFormat_AACWithoutM4BExtensionErrors(t *testing.T) {
-	_, _, err := NormalizeAudioFormat("book.mp4", TechnicalInfo{Codec: "AAC"})
+func TestNormalizeAudioFormat_AACWithoutMP4ExtensionErrors(t *testing.T) {
+	_, _, err := NormalizeAudioFormat("book.aac", TechnicalInfo{Codec: "AAC"})
 	assert.ErrorIs(t, err, ErrUnsupportedAudioFormat)
+}
+
+// .m4a and .mp4 audio inputs are accepted and become M4B.
+func TestNormalizeAudioFormat_M4AAndMP4AreM4B(t *testing.T) {
+	for _, p := range []string{"book.m4a", "book.MP4", "book.m4b"} {
+		c, codec, err := NormalizeAudioFormat(p, TechnicalInfo{Codec: "AAC"})
+		assert.NoError(t, err, p)
+		assert.Equal(t, "M4B", c, p)
+		assert.Equal(t, "AAC", codec, p)
+	}
 }

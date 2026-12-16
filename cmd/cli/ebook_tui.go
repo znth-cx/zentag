@@ -70,15 +70,15 @@ func buildEbookEdit(f ebookFields, origin metadata.MetadataOrigin, originalPath 
 // accepted=false on abort (ctrl+c/esc); m never mutated
 func runEbookEditForm(ctx context.Context, in io.Reader, out io.Writer, m *metadata.Metadata, retail bool) (ebookEdit, bool, error) {
 	f := ebookFields{
-		author:      strings.Join(m.Author, ", "),
+		author:      joinCSV(m.Author),
 		title:       m.Title,
 		isbn:        m.ISBN,
 		edition:     m.Edition,
 		retail:      retail,
-		publisher:   strings.Join(m.Publisher, ", "),
+		publisher:   joinCSV(m.Publisher),
 		language:    m.Language,
 		description: m.Description,
-		tags:        strings.Join(m.Genre, ", "),
+		tags:        joinCSV(m.Genre),
 		asin:        m.ASIN,
 	}
 	if m.Year != 0 {
@@ -89,7 +89,7 @@ func runEbookEditForm(ctx context.Context, in io.Reader, out io.Writer, m *metad
 	}
 
 	form := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("Author").Description("comma-separated, primary first").Value(&f.author),
+		huh.NewInput().Title("Author").Description(`comma-separated, primary first; "\," keeps a comma in a name`).Value(&f.author),
 		huh.NewInput().Title("Title").Value(&f.title),
 		huh.NewInput().Title("Year").Validate(validateYear).Value(&f.year),
 		huh.NewInput().Title("ISBN").Validate(validateISBN).Value(&f.isbn),

@@ -32,7 +32,9 @@ func escapeFFMeta(s string) string {
 	return r.Replace(s)
 }
 
-func writeChapterFile(chapters []metadata.Chapter) (path string, cleanup func(), err error) {
+// WriteChapterFile writes chapters as an FFMETADATA1 file holding only [CHAPTER] blocks (no global tags, so
+// -map_metadata 1 carries nothing else into the MP4 in recipe R-C). cleanup removes it.
+func WriteChapterFile(chapters []metadata.Chapter) (path string, cleanup func(), err error) {
 	f, err := os.CreateTemp("", "zentag-chapters-*.txt")
 	if err != nil {
 		return "", nil, fmt.Errorf("create chapter temp file: %w", err)

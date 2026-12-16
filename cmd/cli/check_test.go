@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -19,17 +20,20 @@ import (
 	"github.com/znth-cx/zentag/core/metadata"
 	"github.com/znth-cx/zentag/core/naming"
 	"github.com/znth-cx/zentag/core/ruleset"
+	"github.com/znth-cx/zentag/core/sources/audnexus"
 	"github.com/znth-cx/zentag/internal/config"
 )
 
-func TestCheckCmd_RequiresExactlyOneArg(t *testing.T) {
+// These tests use empty files: TagLib cannot read them, so gather falls back to MediaInfo's tags (fake JSON below) and to
+// ffprobe/ffmpeg for chapters and the cover. The TagLib path itself is covered by core/tagread and the e2e tests.
+
+func TestCheckCmd_RequiresAtLeastOneArg(t *testing.T) {
 	assert.Error(t, checkCmd.Args(checkCmd, []string{}))
-	assert.Error(t, checkCmd.Args(checkCmd, []string{"one", "two"}))
+	assert.NoError(t, checkCmd.Args(checkCmd, []string{"one", "two"}))
 	assert.NoError(t, checkCmd.Args(checkCmd, []string{"/path/to/item"}))
 }
 
-// fakeMediainfoRunner: mediainfo --Output=JSON stub; same response
-// serves both ReadTags and Probe for a path.
+// fakeMediainfoRunner: mediainfo --Output=JSON stub keyed by path.
 type fakeMediainfoRunner struct {
 	responses map[string]string
 }
@@ -81,10 +85,24 @@ func pngBytes(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
+// mediainfoJSON is a minimal fake with tags only in zentag's extra keys, used by transform_test.go.
 func mediainfoJSON(extra, format, profile string, bitrateKbps int) string {
 	return `{"media":{"track":[
 		{"@type":"General","Title":"Test Book","Genre":"Fantasy","extra":` + extra + `},
 		{"@type":"Audio","Format":"` + format + `","Format_Profile":"` + profile + `","BitRate":"` + strconv.Itoa(bitrateKbps*1000) + `"}
+	]}}`
+}
+
+// miJSON builds a MediaInfo 26.05-shaped report: general holds named General keys (Performer, Composer, …) and an optional
+// "extra" object, as JSON object members without braces.
+func miJSON(general, format, profile string, bitrateKbps int, audioLanguage string) string {
+	container := map[string]string{"AAC": "MPEG-4", "MPEG Audio": "MPEG Audio", "FLAC": "FLAC"}[format]
+	if general != "" {
+		general = "," + general
+	}
+	return `{"creatingLibrary":{"version":"26.05"},"media":{"track":[
+		{"@type":"General","Format":"` + container + `","Title":"Test Book","Genre":"Fantasy"` + general + `},
+		{"@type":"Audio","Format":"` + format + `","Format_Profile":"` + profile + `","BitRate":"` + strconv.Itoa(bitrateKbps*1000) + `","Language":"` + audioLanguage + `"}
 	]}}`
 }
 
@@ -116,56 +134,65 @@ func setTestConfig(t *testing.T) {
 	old := cfg
 	cfg = &config.Config{FFmpegPath: "ffmpeg", FFprobePath: "ffprobe", MediaInfoPath: "mediainfo"}
 	t.Cleanup(func() { cfg = old })
+	t.Setenv(config.OfflineEnv, "1")
+}
+
+func runCheck(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	checkCmd.SetContext(context.Background())
+	checkCmd.SetOut(&out)
+	err := checkCmd.RunE(checkCmd, args)
+	return out.String(), err
+}
+
+const cleanGeneral = `"Performer":"Test Author","Composer":"Test Narrator","Recorded_Date":"2020","ISBN":"9780765326355","Cover":"Yes"`
+
+// cleanM4B lays out a compliant single-file M4B item and its fakes; it returns the item directory and the file.
+func cleanM4B(t *testing.T, general string) (string, string) {
+	t.Helper()
+	meta := &metadata.Metadata{
+		Author: []string{"Test Author"}, Title: "Test Book", Year: 2020, Narrator: []string{"Test Narrator"},
+		Language: "eng", Source: metadata.ReleaseSourceWEB, Tracks: []metadata.Track{{Container: "M4B", Codec: "AAC", Bitrate: 64}},
+	}
+	dirName, err := naming.DirectoryName(context.Background(), meta)
+	require.NoError(t, err)
+	bookDir := filepath.Join(t.TempDir(), dirName)
+	require.NoError(t, os.MkdirAll(bookDir, 0o755))
+	file := filepath.Join(bookDir, dirName+".m4b")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+
+	mi := &mediainfo.Wrapper{Runner: &fakeMediainfoRunner{responses: map[string]string{file: miJSON(general, "AAC", "", 64, "en")}}}
+	fw := &ffmpeg.Wrapper{Runner: &fakeFfmpegRunner{
+		chaptersJSON: `{"chapters":[{"start_time":"0.000000","end_time":"60.000000","tags":{"title":"Chapter 1"}}]}`,
+		coverBytes:   map[string][]byte{file: pngBytes(t, 500, 500)},
+	}}
+	swapWrappers(t, fw, mi)
+	return bookDir, file
 }
 
 func TestCheckCmd_RunE_CleanPassage(t *testing.T) {
 	setTestConfig(t)
 	setJSONOutput(t, false)
+	bookDir, _ := cleanM4B(t, cleanGeneral)
 
-	meta := &metadata.Metadata{
-		Author:   []string{"Test Author"},
-		Title:    "Test Book",
-		Year:     2020,
-		Narrator: []string{"Test Narrator"},
-		Language: "eng",
-		Source:   metadata.ReleaseSourceWEB,
-		Tracks: []metadata.Track{
-			{Container: "M4B", Codec: "AAC", Bitrate: 64},
-		},
-	}
-	ctx := context.Background()
-	dirName, err := naming.DirectoryName(ctx, meta)
-	require.NoError(t, err)
+	out, err := runCheck(t, bookDir)
+	assert.NoError(t, err, out)
+	assert.Contains(t, out, "primary_keys")
+	assert.Contains(t, out, "No rule violations found.")
+	assert.NotContains(t, out, "✗")
+}
 
-	root := t.TempDir()
-	bookDir := filepath.Join(root, dirName)
-	require.NoError(t, os.MkdirAll(bookDir, 0o755))
-	file1 := filepath.Join(bookDir, dirName+".m4b")
-	require.NoError(t, os.WriteFile(file1, nil, 0o644))
+// Warnings alone exit 0; the report still shows them.
+func TestCheckCmd_RunE_WarningsOnlyExitZero(t *testing.T) {
+	setTestConfig(t)
+	setJSONOutput(t, false)
+	bookDir, _ := cleanM4B(t, cleanGeneral+`,"Publisher":"LibriVox"`)
 
-	extra1 := `{"author":"Test Author","narrator":"Test Narrator","isbn":"9780765326355","year":"2020","language":"eng"}`
-	cover := pngBytes(t, 100, 100)
-
-	mi := &mediainfo.Wrapper{Runner: &fakeMediainfoRunner{
-		responses: map[string]string{
-			file1: mediainfoJSON(extra1, "AAC", "", 64),
-		},
-	}}
-	fw := &ffmpeg.Wrapper{Runner: &fakeFfmpegRunner{
-		chaptersJSON: `{"chapters":[{"start_time":"0.000000","end_time":"60.000000"}]}`,
-		coverBytes:   map[string][]byte{file1: cover},
-	}}
-	swapWrappers(t, fw, mi)
-
-	var out bytes.Buffer
-	checkCmd.SetContext(ctx)
-	checkCmd.SetOut(&out)
-
-	err = checkCmd.RunE(checkCmd, []string{bookDir})
-	assert.NoError(t, err)
-	assert.Contains(t, out.String(), "✓ primary_keys")
-	assert.Contains(t, out.String(), "✓ naming")
-	assert.NotContains(t, out.String(), "✗")
+	out, err := runCheck(t, bookDir)
+	assert.NoError(t, err, out)
+	assert.Contains(t, out, "WARN")
+	assert.Contains(t, out, "public_domain")
 }
 
 // TestCheckCmd_RunE_MP3NoSourceFlagsViolations covers the upgradable/trumpable
@@ -176,15 +203,8 @@ func TestCheckCmd_RunE_MP3NoSourceFlagsViolations(t *testing.T) {
 	setJSONOutput(t, false)
 
 	meta := &metadata.Metadata{
-		Author:   []string{"Test Author"},
-		Title:    "Test Book",
-		Year:     2020,
-		Narrator: []string{"Test Narrator"},
-		Language: "eng",
-		Tracks: []metadata.Track{
-			{PartNumber: 1, Container: "", Codec: "MP3", Bitrate: 128},
-			{PartNumber: 2, Container: "", Codec: "MP3", Bitrate: 128},
-		},
+		Author: []string{"Test Author"}, Title: "Test Book", Year: 2020, Narrator: []string{"Test Narrator"}, Language: "eng",
+		Tracks: []metadata.Track{{PartNumber: 1, Codec: "MP3", Bitrate: 128}, {PartNumber: 2, Codec: "MP3", Bitrate: 128}},
 	}
 	ctx := context.Background()
 	dirName, err := naming.DirectoryName(ctx, meta)
@@ -194,91 +214,170 @@ func TestCheckCmd_RunE_MP3NoSourceFlagsViolations(t *testing.T) {
 	track2Name, err := naming.TrackName(ctx, meta, 1)
 	require.NoError(t, err)
 
-	root := t.TempDir()
-	bookDir := filepath.Join(root, dirName)
+	bookDir := filepath.Join(t.TempDir(), dirName)
 	require.NoError(t, os.MkdirAll(bookDir, 0o755))
 	file1 := filepath.Join(bookDir, track1Name+".mp3")
 	file2 := filepath.Join(bookDir, track2Name+".mp3")
 	require.NoError(t, os.WriteFile(file1, nil, 0o644))
 	require.NoError(t, os.WriteFile(file2, nil, 0o644))
 
-	extra1 := `{"author":"Test Author","narrator":"Test Narrator","isbn":"9780765326355","year":"2020","language":"eng"}`
-	cover := pngBytes(t, 100, 100)
-
-	mi := &mediainfo.Wrapper{Runner: &fakeMediainfoRunner{
-		responses: map[string]string{
-			file1: mediainfoJSON(extra1, "MPEG Audio", "Layer 3", 128),
-			file2: mediainfoJSON(`{}`, "MPEG Audio", "Layer 3", 128),
-		},
-	}}
+	general := `"Performer":"Test Author","Composer":"Test Narrator","Recorded_Date":"2020","ISBN":"9780765326355"`
+	mi := &mediainfo.Wrapper{Runner: &fakeMediainfoRunner{responses: map[string]string{
+		file1: miJSON(general, "MPEG Audio", "Layer 3", 128, "en"),
+		file2: miJSON("", "MPEG Audio", "Layer 3", 128, "en"),
+	}}}
 	fw := &ffmpeg.Wrapper{Runner: &fakeFfmpegRunner{
 		chaptersJSON: `{"chapters":[{"start_time":"0.000000","end_time":"60.000000"}]}`,
-		coverBytes:   map[string][]byte{file1: cover},
+		coverBytes:   map[string][]byte{file1: pngBytes(t, 100, 100)},
 	}}
 	swapWrappers(t, fw, mi)
 
-	var out bytes.Buffer
-	checkCmd.SetContext(ctx)
-	checkCmd.SetOut(&out)
-
-	err = checkCmd.RunE(checkCmd, []string{bookDir})
+	out, err := runCheck(t, bookDir)
 	assert.Error(t, err)
-	assert.Contains(t, out.String(), "✗ source")
-	assert.Contains(t, out.String(), "[trumpable] source field is empty")
-	assert.Contains(t, out.String(), "✗ lossy_container")
-	assert.Contains(t, out.String(), `[upgradable] container "" with codec "MP3" should be M4B`)
+	assert.Contains(t, out, "source: source field is empty")
+	assert.Contains(t, out, `lossy_container: container "" with codec "MP3" should be M4B`)
+	assert.Contains(t, out, "UPGRADABLE")
 }
 
+// dirtyFixture is a bare M4B (in a temp dir not named for the release) without ISBN/ASIN.
 func dirtyFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "book.m4b")
 	require.NoError(t, os.WriteFile(filePath, nil, 0o644))
 
-	extra := `{"author":"Test Author","narrator":"Test Narrator","year":"2020"}`
-	cover := pngBytes(t, 100, 100)
-
-	mi := &mediainfo.Wrapper{Runner: &fakeMediainfoRunner{
-		responses: map[string]string{filePath: mediainfoJSON(extra, "AAC", "", 64)},
-	}}
+	general := `"Performer":"Test Author","Composer":"Test Narrator","Recorded_Date":"2020"`
+	mi := &mediainfo.Wrapper{Runner: &fakeMediainfoRunner{responses: map[string]string{filePath: miJSON(general, "AAC", "", 64, "en")}}}
 	fw := &ffmpeg.Wrapper{Runner: &fakeFfmpegRunner{
 		chaptersJSON: `{"chapters":[{"start_time":"0.000000","end_time":"60.000000"}]}`,
-		coverBytes:   map[string][]byte{filePath: cover},
+		coverBytes:   map[string][]byte{filePath: pngBytes(t, 100, 100)},
 	}}
 	swapWrappers(t, fw, mi)
-
 	return filePath
 }
 
 func TestCheckCmd_RunE_ViolationsFound(t *testing.T) {
 	setTestConfig(t)
 	setJSONOutput(t, false)
-	filePath := dirtyFixture(t)
-
-	var out bytes.Buffer
-	checkCmd.SetContext(context.Background())
-	checkCmd.SetOut(&out)
-
-	err := checkCmd.RunE(checkCmd, []string{filePath})
+	out, err := runCheck(t, dirtyFixture(t))
 	assert.Error(t, err)
-	assert.Contains(t, out.String(), "no ISBN or ASIN")
+	assert.Contains(t, out, "no ISBN or ASIN")
+}
+
+// check on a bare file treats the parent directory as the item; a parent not named for the release is one not_in_directory
+// warning with the directory to create, never findings about the parent's other files.
+func TestCheckCmd_RunE_BareFileNotInDirectory(t *testing.T) {
+	setTestConfig(t)
+	setJSONOutput(t, true)
+	file := dirtyFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(file), "unrelated.txt"), nil, 0o644))
+
+	out, err := runCheck(t, file)
+	assert.Error(t, err, "primary_keys still fails")
+	var vs []ruleset.Violation
+	require.NoError(t, json.Unmarshal([]byte(out), &vs), out)
+	var nid []ruleset.Violation
+	for _, v := range vs {
+		assert.NotEqual(t, ruleset.RuleExtraFiles, v.Rule, "the parent's other files are not this item's")
+		if v.Rule == ruleset.RuleNotInDirectory {
+			nid = append(nid, v)
+		}
+	}
+	require.Len(t, nid, 1, out)
+	assert.Equal(t, ruleset.SeverityWarn, nid[0].Severity)
+	assert.Contains(t, nid[0].Hint, `upload inside a directory named "Test Author - Test Book (2020) ENG {Test Narrator} [] M4B AAC 64kbps"`)
+}
+
+// A bare file whose parent is the item directory is checked as that item: no not_in_directory.
+func TestCheckCmd_RunE_BareFileInItemDirectory(t *testing.T) {
+	setTestConfig(t)
+	setJSONOutput(t, false)
+	_, file := cleanM4B(t, cleanGeneral)
+	out, err := runCheck(t, file)
+	assert.NoError(t, err, out)
+	assert.NotContains(t, out, "not_in_directory:")
 }
 
 func TestCheckCmd_RunE_JSONFlag(t *testing.T) {
 	setTestConfig(t)
 	setJSONOutput(t, true)
-	filePath := dirtyFixture(t)
-
-	var out bytes.Buffer
-	checkCmd.SetContext(context.Background())
-	checkCmd.SetOut(&out)
-
-	err := checkCmd.RunE(checkCmd, []string{filePath})
+	out, err := runCheck(t, dirtyFixture(t))
 	assert.Error(t, err)
 
 	var violations []ruleset.Violation
-	require.NoError(t, json.Unmarshal(out.Bytes(), &violations))
+	require.NoError(t, json.Unmarshal([]byte(out), &violations))
 	assert.NotEmpty(t, violations)
+	var raw []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &raw))
+	assert.Contains(t, raw[0], "Fixable", "Fixable is in the JSON")
+}
+
+// Several paths: one report object per item, and the exit status reflects all of them.
+func TestCheckCmd_RunE_MultiplePathsJSON(t *testing.T) {
+	setTestConfig(t)
+	setJSONOutput(t, true)
+	dirty := dirtyFixture(t)
+	missing := filepath.Join(t.TempDir(), "gone")
+	out, err := runCheck(t, dirty, missing)
+	assert.Error(t, err)
+	var items []checkReport
+	require.NoError(t, json.Unmarshal([]byte(out), &items), out)
+	require.Len(t, items, 2)
+	assert.Equal(t, dirty, items[0].Path)
+	require.Len(t, items[1].Violations, 1)
+	assert.Equal(t, ruleGatherError, items[1].Violations[0].Rule)
+}
+
+// When gathering fails, --json still prints JSON, with a gather_error violation.
+func TestCheckCmd_RunE_GatherErrorJSON(t *testing.T) {
+	setTestConfig(t)
+	setJSONOutput(t, true)
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "intro.mp3"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "outro.mp3"), nil, 0o644))
+
+	out, err := runCheck(t, root)
+	assert.ErrorIs(t, err, errViolationsFound)
+	var vs []ruleset.Violation
+	require.NoError(t, json.Unmarshal([]byte(out), &vs), out)
+	require.Len(t, vs, 1)
+	assert.Equal(t, ruleGatherError, vs[0].Rule)
+	assert.Equal(t, severityError, vs[0].Severity)
+	assert.Contains(t, vs[0].Hint, "part number")
+}
+
+func TestCheckCmd_RunE_GatherErrorText(t *testing.T) {
+	setTestConfig(t)
+	setJSONOutput(t, false)
+	missing := filepath.Join(t.TempDir(), "does-not-exist.m4b")
+	out, err := runCheck(t, missing)
+	assert.ErrorIs(t, err, errViolationsFound)
+	assert.Contains(t, out, "gather_error")
+}
+
+// The audnexus lookup fills meta.Audnexus for the advisory rules; a failing lookup never fails check.
+func TestCheckCmd_RunE_AudnexusLookup(t *testing.T) {
+	setTestConfig(t)
+	setJSONOutput(t, false)
+	t.Setenv(config.OfflineEnv, "")
+	bookDir, _ := cleanM4B(t, cleanGeneral+`,"extra":{"ASIN":"B00TESTASI"}`)
+
+	old := checkLookupAudnexus
+	t.Cleanup(func() { checkLookupAudnexus = old })
+	var asked string
+	checkLookupAudnexus = func(_ context.Context, _ *audnexus.Wrapper, asin, _ string) (*audnexus.Result, error) {
+		asked = asin
+		return nil, audnexus.ErrUpstream
+	}
+	out, err := runCheck(t, bookDir)
+	assert.NoError(t, err, out)
+	assert.Equal(t, "B00TESTASI", asked)
+
+	t.Setenv(config.OfflineEnv, "1")
+	asked = ""
+	_, err = runCheck(t, bookDir)
+	assert.NoError(t, err)
+	assert.Empty(t, asked, "ZENTAG_OFFLINE=1 skips audnexus")
 }
 
 // Goes through real dispatch (Run -> rootCmd.ExecuteContext), unlike
@@ -317,20 +416,22 @@ func TestRun_Check_RealDispatch_ViolationsFound(t *testing.T) {
 	defer rootCmd.SetArgs(nil)
 
 	err := Run(context.Background())
-	assert.Error(t, err)
+	assert.True(t, errors.Is(err, errViolationsFound), "%v", err)
 	assert.Contains(t, outBuf.String(), "no ISBN or ASIN")
 	assert.NotContains(t, errBuf.String(), "Usage:")
 }
 
-func TestCheckCmd_RunE_GatherErrorPropagates(t *testing.T) {
+func TestCheckCmd_RunE_ConfigOfflineSkipsAudnexus(t *testing.T) {
 	setTestConfig(t)
-	missing := filepath.Join(t.TempDir(), "does-not-exist.m4b")
-
-	var out bytes.Buffer
-	checkCmd.SetContext(context.Background())
-	checkCmd.SetOut(&out)
-
-	err := checkCmd.RunE(checkCmd, []string{missing})
-	assert.Error(t, err)
-	assert.Empty(t, out.String())
+	setJSONOutput(t, false)
+	t.Setenv(config.OfflineEnv, "")
+	cfg.Offline = true // config offline, not the env var: the same switch as transform
+	bookDir, _ := cleanM4B(t, cleanGeneral+`,"extra":{"ASIN":"B00TESTASI"}`)
+	old := checkLookupAudnexus
+	t.Cleanup(func() { checkLookupAudnexus = old })
+	checkLookupAudnexus = func(context.Context, *audnexus.Wrapper, string, string) (*audnexus.Result, error) {
+		t.Fatal("offline check must not look up audnexus")
+		return nil, nil
+	}
+	_, _ = runCheck(t, bookDir)
 }

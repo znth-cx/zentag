@@ -3,136 +3,56 @@ package ruleset
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/znth-cx/zentag/core/metadata"
 )
 
 func TestCheckBitrate(t *testing.T) {
-	tests := []struct {
-		name        string
-		tracks      []metadata.Track
-		wantViolLen int
-		wantMsg     string
-	}{
-		{
-			name: "Single track at 128kbps",
-			tracks: []metadata.Track{
-				{Path: "test.m4b", Bitrate: 128},
-			},
-			wantViolLen: 0,
-		},
-		{
-			name: "Single track at 64kbps",
-			tracks: []metadata.Track{
-				{Path: "test.m4b", Bitrate: 64},
-			},
-			wantViolLen: 0,
-		},
-		{
-			name: "Single track at 60kbps",
-			tracks: []metadata.Track{
-				{Path: "test.m4b", Bitrate: 60},
-			},
-			wantViolLen: 0,
-		},
-		{
-			name: "Single track at 59kbps",
-			tracks: []metadata.Track{
-				{Path: "test.m4b", Bitrate: 59},
-			},
-			wantViolLen: 1,
-			wantMsg:     "bitrate 59 kbps",
-		},
-		{
-			name: "Single track at 32kbps",
-			tracks: []metadata.Track{
-				{Path: "test.m4b", Bitrate: 32},
-			},
-			wantViolLen: 1,
-			wantMsg:     "bitrate 32 kbps",
-		},
-		{
-			name: "Multi-file with one low bitrate track",
-			tracks: []metadata.Track{
-				{Path: "part1.m4b", Bitrate: 128},
-				{Path: "part2.m4b", Bitrate: 32},
-				{Path: "part3.m4b", Bitrate: 128},
-			},
-			wantViolLen: 1,
-			wantMsg:     "track 2 has bitrate 32 kbps",
-		},
-		{
-			name: "Multi-file with multiple low bitrate tracks",
-			tracks: []metadata.Track{
-				{Path: "part1.m4b", Bitrate: 32},
-				{Path: "part2.m4b", Bitrate: 48},
-				{Path: "part3.m4b", Bitrate: 128},
-			},
-			wantViolLen: 2,
-		},
-		{
-			name: "Track with bitrate 0 (unset)",
-			tracks: []metadata.Track{
-				{Path: "test.m4b", Bitrate: 0},
-			},
-			wantViolLen: 0,
-		},
-		{
-			name: "All tracks above minimum",
-			tracks: []metadata.Track{
-				{Path: "part1.m4b", Bitrate: 128},
-				{Path: "part2.m4b", Bitrate: 256},
-				{Path: "part3.m4b", Bitrate: 192},
-			},
-			wantViolLen: 0,
-		},
+	type want struct {
+		sev Severity
+		msg string
 	}
-
+	tests := []struct {
+		name   string
+		tracks []metadata.Track
+		want   []want
+	}{
+		{"single 128", []metadata.Track{{Bitrate: 128}}, nil},
+		{"single 64", []metadata.Track{{Bitrate: 64}}, nil},
+		{"single 60 is the threshold", []metadata.Track{{Bitrate: 60}}, nil},
+		{"single 59 upgradable", []metadata.Track{{Bitrate: 59}}, []want{{SeverityUpgradable, "bitrate 59 kbps"}}},
+		{"single 32 upgradable", []metadata.Track{{Bitrate: 32}}, []want{{SeverityUpgradable, "bitrate 32 kbps"}}},
+		{"multi one low track: average fine, track warns", []metadata.Track{{Bitrate: 128}, {Bitrate: 32}, {Bitrate: 128}},
+			[]want{{SeverityWarn, "track 2 has bitrate 32 kbps"}}},
+		{"multi two low tracks", []metadata.Track{{Bitrate: 32}, {Bitrate: 48}, {Bitrate: 128}},
+			[]want{{SeverityWarn, "track 1 has bitrate 32"}, {SeverityWarn, "track 2 has bitrate 48"}}},
+		{"multi average below threshold", []metadata.Track{{Bitrate: 50}, {Bitrate: 64}},
+			[]want{{SeverityUpgradable, "average bitrate 57 kbps"}, {SeverityWarn, "track 1 has bitrate 50"}}},
+		{"weighted average uses bytes and duration", []metadata.Track{
+			{Bitrate: 64, DurationMs: 1000, AudioBytes: 8000},  // 64 kbps
+			{Bitrate: 32, DurationMs: 9000, AudioBytes: 36000}, // 32 kbps, long
+		}, []want{{SeverityUpgradable, "average bitrate 35 kbps"}, {SeverityWarn, "track 2 has bitrate 32"}}},
+		{"unset bitrate", []metadata.Track{{Bitrate: 0}}, nil},
+		{"all above", []metadata.Track{{Bitrate: 128}, {Bitrate: 256}, {Bitrate: 192}}, nil},
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			meta := &metadata.Metadata{
-				Tracks: tt.tracks,
+			got := CheckBitrate(&metadata.Metadata{Tracks: tt.tracks})
+			if !assert.Len(t, got, len(tt.want)) {
+				return
 			}
-			violations := CheckBitrate(meta)
-
-			if len(violations) != tt.wantViolLen {
-				t.Errorf("CheckBitrate() violations count = %v, want %v", len(violations), tt.wantViolLen)
-			}
-
-			if tt.wantViolLen > 0 && violations[0].Message == "" {
-				t.Errorf("CheckBitrate() expected violation message, got empty")
-			}
-
-			if tt.wantMsg != "" && len(violations) > 0 {
-				if violations[0].Message != tt.wantMsg && !contains(violations[0].Message, tt.wantMsg) {
-					t.Errorf("CheckBitrate() message = %v, want to contain %v", violations[0].Message, tt.wantMsg)
-				}
-			}
-
-			for _, v := range violations {
-				if v.Rule != "bitrate" {
-					t.Errorf("CheckBitrate() expected rule 'bitrate', got %v", v.Rule)
-				}
-				if v.Severity != SeverityUpgradable {
-					t.Errorf("CheckBitrate() expected severity 'upgradable', got %v", v.Severity)
-				}
+			for i, w := range tt.want {
+				assert.Equal(t, RuleBitrate, got[i].Rule)
+				assert.Equal(t, w.sev, got[i].Severity)
+				assert.Contains(t, got[i].Message, w.msg)
+				assert.False(t, got[i].Fixable)
 			}
 		})
 	}
 }
 
 func TestCheckBitrateNil(t *testing.T) {
-	violations := CheckBitrate(nil)
-	if violations != nil {
-		t.Errorf("CheckBitrate() on nil metadata should return nil, got %v", violations)
-	}
-}
-
-func TestCheckBitrateNilTracks(t *testing.T) {
-	meta := &metadata.Metadata{
-		Tracks: nil,
-	}
-	violations := CheckBitrate(meta)
-	if len(violations) != 0 {
-		t.Errorf("CheckBitrate() on nil tracks should return empty, got %v", violations)
-	}
+	assert.Nil(t, CheckBitrate(nil))
+	assert.Empty(t, CheckBitrate(&metadata.Metadata{}))
 }

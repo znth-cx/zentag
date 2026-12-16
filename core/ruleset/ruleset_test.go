@@ -34,7 +34,7 @@ func TestValidate_FullyBrokenFixtureTriggersEveryCheck(t *testing.T) {
 		rules[v.Rule] = true
 	}
 
-	for _, want := range []string{"primary_keys", "required_tags", "language", "cover", "chapters", "banned_content", "naming"} {
+	for _, want := range []string{"primary_keys", "required_tags", "language", "cover", "chapters", "banned_content", "not_in_directory"} {
 		assert.True(t, rules[want], "expected a violation for rule %q, got rules %v", want, rules)
 	}
 }
@@ -50,7 +50,7 @@ func fullyCleanMeta(t *testing.T) *metadata.Metadata {
 		Language:   "eng",
 		ISBN:       "9780306406157",
 		Source:     metadata.ReleaseSourceWEB,
-		CoverImage: noiseJPEG(t, 20, 20, 90),
+		CoverImage: noiseJPEG(t, 500, 500, 50),
 		Tracks: []metadata.Track{
 			{Container: "M4B", Codec: "AAC", Bitrate: 64, Chapters: []metadata.Chapter{{Title: "Ch1"}}},
 		},

@@ -16,17 +16,17 @@ import (
 // chapterNumberPrefix matches leading digit-based chapter numbers like "01." or "1." to strip before use as ChapterName, avoiding duplication.
 var chapterNumberPrefix = regexp.MustCompile(`^\d+[.)]\s*`)
 
-// checkTracks verifies all tracks share Container/Codec/Bitrate per RULES.md §5.
+// checkTracks verifies all tracks share Container/Codec per RULES.md §5; bitrates may differ (the name uses the weighted average).
 func checkTracks(meta *metadata.Metadata) error {
 	if len(meta.Tracks) == 0 {
 		return errors.New("naming: metadata has no tracks")
 	}
 	first := meta.Tracks[0]
 	for _, tr := range meta.Tracks[1:] {
-		if tr.Container != first.Container || tr.Codec != first.Codec || tr.Bitrate != first.Bitrate {
+		if tr.Container != first.Container || tr.Codec != first.Codec {
 			return fmt.Errorf(
-				"naming: inconsistent Container/Codec/Bitrate across tracks (mixed file types not valid): track %q has %s/%s/%dkbps, expected %s/%s/%dkbps",
-				tr.Path, tr.Container, tr.Codec, tr.Bitrate, first.Container, first.Codec, first.Bitrate,
+				"naming: inconsistent Container/Codec across tracks (mixed file types not valid): track %q has %s/%s, expected %s/%s",
+				tr.Path, tr.Container, tr.Codec, first.Container, first.Codec,
 			)
 		}
 	}
@@ -35,10 +35,66 @@ func checkTracks(meta *metadata.Metadata) error {
 
 // languageToken renders language as uppercase ISO-639-3 code, per RULES.md §3, falling back to uppercased input if unresolvable.
 func languageToken(language string) string {
+	if code, ok := lang.Normalize(language); ok {
+		return strings.ToUpper(code)
+	}
 	if code, ok := lang.ResolveNameOrCode(language); ok {
 		return strings.ToUpper(code)
 	}
 	return strings.ToUpper(language)
+}
+
+// BitrateToken renders the duration-weighted average bitrate as RULES §3's "xxxkbps".
+func BitrateToken(tracks []metadata.Track) string {
+	return fmt.Sprintf("%dkbps", metadata.AverageBitrate(tracks))
+}
+
+// DiscName is a disc directory (MP3/FLAC) or disc file base name (one M4B per disc): "Disc N", unpadded.
+func DiscName(disc int) string {
+	return fmt.Sprintf("Disc %d", disc)
+}
+
+// IsDiscRelease reports whether meta is a disc release: an explicit layout, or tracks carrying disc numbers.
+func IsDiscRelease(meta *metadata.Metadata) bool {
+	if meta.DiscLayout != metadata.DiscLayoutNone {
+		return true
+	}
+	for _, tr := range meta.Tracks {
+		if tr.Disc > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// discFilesLayout reports one M4B per disc named "Disc N".
+func discFilesLayout(meta *metadata.Metadata) bool {
+	if meta.DiscLayout == metadata.DiscLayoutFiles {
+		return true
+	}
+	return meta.DiscLayout == metadata.DiscLayoutNone && IsDiscRelease(meta) && len(meta.Tracks) > 0 && meta.Tracks[0].Container == "M4B"
+}
+
+// PartNumberWidth is RULES §3's PartNumber padding for track i: digits of the highest part number, computed per disc.
+func PartNumberWidth(meta *metadata.Metadata, trackIndex int) int {
+	disc := meta.Tracks[trackIndex].Disc
+	maxPart := 0
+	for _, tr := range meta.Tracks {
+		if tr.Disc == disc && tr.PartNumber > maxPart {
+			maxPart = tr.PartNumber
+		}
+	}
+	return len(strconv.Itoa(maxPart))
+}
+
+// ChapterName is RULES §3's ChapterName for a multi-file track: its first chapter title without a leading number, else "Chapter N" (N = part number, unpadded).
+func ChapterName(track metadata.Track) string {
+	if len(track.Chapters) > 0 {
+		if t := strings.TrimSpace(chapterNumberPrefix.ReplaceAllString(track.Chapters[0].Title, "")); t != "" {
+			return t
+		}
+	}
+	return fmt.Sprintf("Chapter %d", track.PartNumber)
 }
 
 // directorySegments builds the text before and after the optional edition
@@ -73,7 +129,7 @@ func directorySegments(meta *metadata.Metadata) (prefix, suffix string, err erro
 	if track.Container != "" {
 		rest = append(rest, track.Container)
 	}
-	rest = append(rest, fmt.Sprintf("%s %dkbps", track.Codec, track.Bitrate))
+	rest = append(rest, track.Codec+" "+BitrateToken(meta.Tracks))
 	suffix = strings.Join(rest, " ")
 	return prefix, suffix, nil
 }
@@ -136,7 +192,8 @@ func DirectoryName(ctx context.Context, meta *metadata.Metadata) (string, error)
 	return clean, nil
 }
 
-// TrackName builds file name per RULES.md §3: DirectoryName for single-file, or "PartNumber. ChapterName - Title (Year)" for multi-file.
+// TrackName builds file name per RULES.md §3: DirectoryName for single-file, "PartNumber. ChapterName - Title (Year)" for multi-file
+// (padding per disc), or "Disc N" for one-M4B-per-disc releases. No extension; see core/plan for paths.
 func TrackName(ctx context.Context, meta *metadata.Metadata, trackIndex int) (string, error) {
 	slog.DebugContext(ctx, "naming: building track name", "path", meta.OriginalPath, "trackIndex", trackIndex)
 
@@ -161,21 +218,14 @@ func TrackName(ctx context.Context, meta *metadata.Metadata, trackIndex int) (st
 	}
 
 	track := meta.Tracks[trackIndex]
+	if discFilesLayout(meta) {
+		// "Disc N.m4b" in the item root
+		return DiscName(track.Disc), nil
+	}
 	title := TitleCase(meta.Title, meta.Language)
 
-	maxPart := 0
-	for _, tr := range meta.Tracks {
-		if tr.PartNumber > maxPart {
-			maxPart = tr.PartNumber
-		}
-	}
-	width := len(strconv.Itoa(maxPart))
-	partStr := fmt.Sprintf("%0*d", width, track.PartNumber)
-
-	chapterName := fmt.Sprintf("Chapter %d", track.PartNumber)
-	if len(track.Chapters) > 0 && track.Chapters[0].Title != "" {
-		chapterName = chapterNumberPrefix.ReplaceAllString(track.Chapters[0].Title, "")
-	}
+	partStr := fmt.Sprintf("%0*d", PartNumberWidth(meta, trackIndex), track.PartNumber)
+	chapterName := ChapterName(track)
 
 	name := fmt.Sprintf("%s. %s - %s (%d)", partStr, chapterName, title, meta.Year)
 	clean := sanitize(ctx, name)

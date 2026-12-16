@@ -10,12 +10,26 @@ import (
 // ErrUnsupportedAudioFormat returned when track's Codec/Profile doesn't match a supported container/codec combination.
 var ErrUnsupportedAudioFormat = errors.New("mediainfo: unsupported audio format")
 
+// MP4Extensions are the MPEG-4 audio inputs zentag accepts; M4A/MP4 output is renamed to .m4b.
+var MP4Extensions = []string{".m4b", ".m4a", ".mp4"}
+
+// IsMP4Ext reports an MPEG-4 audio extension (case-insensitive).
+func IsMP4Ext(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	for _, e := range MP4Extensions {
+		if ext == e {
+			return true
+		}
+	}
+	return false
+}
+
 // NormalizeAudioFormat maps extension + codec to RULES.md container/codec tokens.
-// M4B codecs: AAC, USAC (xHE-AAC), or Dolby DD/DDP/TrueHD (E-AC-3 JOC folds into DDP).
+// M4B codecs: AAC, USAC (xHE-AAC), or Dolby DD/DDP/TrueHD (E-AC-3 JOC folds into DDP). .m4a/.mp4 count as M4B.
 func NormalizeAudioFormat(path string, info TechnicalInfo) (container, codec string, err error) {
 	format := strings.ToLower(info.Codec)
 	profile := strings.ToLower(info.Profile)
-	isM4B := strings.EqualFold(filepath.Ext(path), ".m4b")
+	isM4B := IsMP4Ext(path)
 
 	switch {
 	// Check before AAC: "xHE-AAC" contains "aac".

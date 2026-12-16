@@ -15,7 +15,11 @@ var (
 	md5HashPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 )
 
-// CheckFLACMD5 validates FLAC files have proper MD5 hash per RULES.md §6.
+// zeroMD5 is the STREAMINFO signature an encoder writes when it did not compute one ("unset" per the FLAC format spec).
+const zeroMD5 = "00000000000000000000000000000000"
+
+// CheckFLACMD5 validates FLAC files have a proper MD5 hash per RULES.md §6, using a MediaInfo dump for tracks whose
+// STREAMINFO MD5 the reader did not supply (Track.FLACMD5 == ""); CheckFLACMD5Info covers the others.
 func CheckFLACMD5(ctx context.Context, meta *metadata.Metadata, mi *mediainfo.Wrapper) []Violation {
 	if meta == nil {
 		return nil
@@ -28,7 +32,7 @@ func CheckFLACMD5(ctx context.Context, meta *metadata.Metadata, mi *mediainfo.Wr
 	var violations []Violation
 
 	for i, track := range meta.Tracks {
-		if !isFLAC(track) {
+		if !isFLAC(track) || track.FLACMD5 != "" {
 			continue
 		}
 
@@ -38,25 +42,49 @@ func CheckFLACMD5(ctx context.Context, meta *metadata.Metadata, mi *mediainfo.Wr
 			continue
 		}
 
-		if md5Hash == "" {
-			violations = append(violations, Violation{
-				Rule:     "flac_md5",
-				Severity: SeverityTrumpable,
-				Message:  fmt.Sprintf("track %d (FLAC): missing MD5 hash", i+1),
-			})
+		if md5Hash == "" || md5Hash == zeroMD5 {
+			violations = append(violations, missingMD5(i))
 			continue
 		}
 
 		if !isValidMD5Hash(md5Hash) {
-			violations = append(violations, Violation{
-				Rule:     "flac_md5",
-				Severity: SeverityTrumpable,
-				Message:  fmt.Sprintf("track %d (FLAC): invalid MD5 hash format %q", i+1, md5Hash),
-			})
+			violations = append(violations, newViolation(RuleFLACMD5, SeverityTrumpable, fmt.Sprintf("track %d (FLAC): invalid MD5 hash format %q", i+1, md5Hash)))
 		}
 	}
 
 	return violations
+}
+
+// CheckFLACMD5Info checks RULES §6 from reader-supplied facts: an unset (all-zero) or malformed STREAMINFO MD5 is trumpable;
+// a --deep decode that does not match it (Track.FLACMD5Match false) means a corrupt stream, upgradable and not fixable by re-tagging.
+func CheckFLACMD5Info(meta *metadata.Metadata) []Violation {
+	if meta == nil {
+		return nil
+	}
+	var violations []Violation
+	for i, track := range meta.Tracks {
+		if !isFLAC(track) || track.FLACMD5 == "" {
+			continue
+		}
+		sum := strings.ToLower(track.FLACMD5)
+		switch {
+		case sum == zeroMD5:
+			violations = append(violations, missingMD5(i))
+		case !isValidMD5Hash(sum):
+			violations = append(violations, newViolation(RuleFLACMD5, SeverityTrumpable, fmt.Sprintf("track %d (FLAC): invalid MD5 hash format %q", i+1, track.FLACMD5)))
+		case track.FLACMD5Match != nil && !*track.FLACMD5Match:
+			violations = append(violations, newViolation(RuleFLACMD5, SeverityUpgradable, fmt.Sprintf("track %d (FLAC): decoded audio does not match the STREAMINFO MD5", i+1)).
+				withFixable(false).
+				withHint("the stream is corrupt or was altered; a new rip is needed"))
+		}
+	}
+	return violations
+}
+
+// missingMD5 is the trumpable finding for an absent or all-zero MD5, fixable by an opt-in lossless re-encode.
+func missingMD5(i int) Violation {
+	return newViolation(RuleFLACMD5, SeverityTrumpable, fmt.Sprintf("track %d (FLAC): missing MD5 hash", i+1)).
+		withHint("zentag transform --fix-flac-md5 re-encodes losslessly with a correct MD5")
 }
 
 func isFLAC(track metadata.Track) bool {

@@ -45,7 +45,7 @@ func CheckBannedContent(meta *metadata.Metadata) []Violation {
 		match, _ := edlib.FuzzySearchThreshold(strings.ToLower(meta.Author[0]), bannedAuthors, bannedMatchThreshold, edlib.Levenshtein)
 		if match != "" {
 			violations = append(violations, Violation{
-				Rule:     "banned_content",
+				Rule:     RuleBannedContent,
 				Severity: SeverityProhibited,
 				Message:  fmt.Sprintf("author/work matches banned list: %q", meta.Author[0]),
 			})
@@ -56,7 +56,7 @@ func CheckBannedContent(meta *metadata.Metadata) []Violation {
 		match, _ := edlib.FuzzySearchThreshold(strings.ToLower(meta.Title), bannedWorks, bannedMatchThreshold, edlib.Levenshtein)
 		if match != "" {
 			violations = append(violations, Violation{
-				Rule:     "banned_content",
+				Rule:     RuleBannedContent,
 				Severity: SeverityProhibited,
 				Message:  fmt.Sprintf("author/work matches banned list: %q", meta.Title),
 			})

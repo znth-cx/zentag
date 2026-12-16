@@ -224,7 +224,6 @@ func TestCheckFormatSpecificTags(t *testing.T) {
 }
 
 func TestMultiValueTags(t *testing.T) {
-	// Test the infrastructure map exists
 	if MultiValueTags == nil {
 		t.Fatal("MultiValueTags map is nil")
 	}
@@ -236,7 +235,6 @@ func TestMultiValueTags(t *testing.T) {
 		}
 	}
 
-	// Verify author is multi-value for M4B
 	if !containsTag(MultiValueTags["M4B"], "author") {
 		t.Error("M4B should have author as multi-value tag")
 	}

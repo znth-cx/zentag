@@ -1,0 +1,424 @@
+{
+  "version": 1,
+  "dry_run": true,
+  "items": [
+    {
+      "input": "$TMP/in/Kings/book.m4b",
+      "status": "planned",
+      "output_dir": "$TMP/out/Brandon Sanderson - The Way of Kings (2010) ENG {Michael Kramer} [WEB] M4B AAC 64kbps",
+      "plan": {
+        "root": "Brandon Sanderson - The Way of Kings (2010) ENG {Michael Kramer} [WEB] M4B AAC 64kbps",
+        "layout": "single",
+        "files": [
+          {
+            "path": "Brandon Sanderson - The Way of Kings (2010) ENG {Michael Kramer} [WEB] M4B AAC 64kbps.m4b",
+            "sources": [
+              "$TMP/in/Kings/book.m4b"
+            ],
+            "normalise": true
+          }
+        ],
+        "cover_embedded": true,
+        "chapter_source": "qt",
+        "chapters": [
+          {
+            "title": "Prelude",
+            "start_ms": 0,
+            "end_ms": 1800000
+          },
+          {
+            "title": "Chapter 1",
+            "start_ms": 1800000,
+            "end_ms": 3600000
+          }
+        ]
+      },
+      "tags": [
+        {
+          "field": "author",
+          "key": "©ART",
+          "value": "Brandon Sanderson",
+          "required": true
+        },
+        {
+          "field": "author",
+          "key": "aART",
+          "value": "Brandon Sanderson"
+        },
+        {
+          "field": "title",
+          "key": "©nam",
+          "value": "The Way of Kings",
+          "required": true
+        },
+        {
+          "field": "title",
+          "key": "©alb",
+          "value": "The Way of Kings"
+        },
+        {
+          "field": "year",
+          "key": "©day",
+          "value": "2010",
+          "required": true
+        },
+        {
+          "field": "year",
+          "key": "----:com.apple.iTunes:YEAR",
+          "value": "2010"
+        },
+        {
+          "field": "narrator",
+          "key": "©wrt",
+          "value": "Michael Kramer;Kate Reading",
+          "required": true
+        },
+        {
+          "field": "narrator",
+          "key": "©nrt",
+          "value": "Michael Kramer;Kate Reading"
+        },
+        {
+          "field": "series",
+          "key": "----:com.apple.iTunes:SERIES",
+          "value": "The Stormlight Archive",
+          "required": true
+        },
+        {
+          "field": "series-part",
+          "key": "----:com.apple.iTunes:SERIES-PART",
+          "value": "1",
+          "required": true
+        },
+        {
+          "field": "asin",
+          "key": "----:com.apple.iTunes:ASIN",
+          "value": "B003P2WO5E"
+        },
+        {
+          "field": "publisher",
+          "key": "----:com.apple.iTunes:PUBLISHER",
+          "value": "Macmillan Audio"
+        },
+        {
+          "field": "description",
+          "key": "desc",
+          "value": "Roshar is a world of stone and storms."
+        },
+        {
+          "field": "genre",
+          "key": "©gen",
+          "value": "Fantasy;Epic"
+        },
+        {
+          "field": "zentag",
+          "key": "----:com.apple.iTunes:ZENTAG",
+          "value": "dev"
+        },
+        {
+          "field": "cover",
+          "key": "covr",
+          "value": "image/png, 72 bytes",
+          "required": true
+        },
+        {
+          "field": "language",
+          "key": "mdhd",
+          "value": "eng",
+          "required": true
+        },
+        {
+          "field": "chapters",
+          "key": "chapters",
+          "value": "2 (QuickTime + Nero)"
+        }
+      ],
+      "normalise": [
+        {
+          "file": "$TMP/in/Kings/book.m4b",
+          "reasons": [
+            "mdta_metadata: /moov/udta/meta handler \"mdta\", keys true"
+          ]
+        }
+      ],
+      "violations": [
+        {
+          "Rule": "cover_quality",
+          "Severity": "warn",
+          "Message": "cover is 1x1 px, below 500 px on its shortest edge",
+          "Field": "cover",
+          "Fixable": false,
+          "Hint": "use a larger digital cover if one exists; zentag never upscales"
+        }
+      ]
+    },
+    {
+      "input": "$TMP/in/Stories",
+      "status": "planned",
+      "output_dir": "$TMP/out/A. Writer - Short Stories (2001) ENG {N. Reader} [WEB] MP3 64kbps",
+      "plan": {
+        "root": "A. Writer - Short Stories (2001) ENG {N. Reader} [WEB] MP3 64kbps",
+        "layout": "multi",
+        "files": [
+          {
+            "path": "1. Intro - Short Stories (2001).mp3",
+            "sources": [
+              "$TMP/in/Stories/01 Intro.mp3"
+            ],
+            "tags": [
+              {
+                "field": "track",
+                "key": "TRCK",
+                "value": "1/3"
+              }
+            ]
+          },
+          {
+            "path": "2. Night - Short Stories (2001).mp3",
+            "sources": [
+              "$TMP/in/Stories/02 Night.mp3"
+            ],
+            "tags": [
+              {
+                "field": "track",
+                "key": "TRCK",
+                "value": "2/3"
+              }
+            ]
+          },
+          {
+            "path": "3. Day - Short Stories (2001).mp3",
+            "sources": [
+              "$TMP/in/Stories/03 Day.mp3"
+            ],
+            "tags": [
+              {
+                "field": "track",
+                "key": "TRCK",
+                "value": "3/3"
+              }
+            ]
+          }
+        ],
+        "cover_file": "cover.jpg",
+        "cover_embedded": false
+      },
+      "tags": [
+        {
+          "field": "title",
+          "key": "TIT2",
+          "value": "Short Stories",
+          "required": true
+        },
+        {
+          "field": "author",
+          "key": "TPE1",
+          "value": "A. Writer",
+          "required": true
+        },
+        {
+          "field": "year",
+          "key": "TDRC",
+          "value": "2001",
+          "required": true
+        },
+        {
+          "field": "language",
+          "key": "TLAN",
+          "value": "eng",
+          "required": true
+        },
+        {
+          "field": "narrator",
+          "key": "TCOM",
+          "value": "N. Reader",
+          "required": true
+        },
+        {
+          "field": "isbn",
+          "key": "TXXX:ISBN",
+          "value": "9780306406157"
+        },
+        {
+          "field": "title",
+          "key": "TALB",
+          "value": "Short Stories"
+        },
+        {
+          "field": "year",
+          "key": "TXXX:YEAR",
+          "value": "2001"
+        },
+        {
+          "field": "narrator",
+          "key": "TXXX:NARRATOR",
+          "value": "N. Reader"
+        },
+        {
+          "field": "author",
+          "key": "TPE2",
+          "value": "A. Writer"
+        },
+        {
+          "field": "zentag",
+          "key": "TXXX:ZENTAG",
+          "value": "dev"
+        },
+        {
+          "field": "existing",
+          "key": "existing tags",
+          "value": "kept 0 existing items, rewrote 0 conflicting in 01 Intro.mp3 (each file is merged the same way)"
+        }
+      ],
+      "violations": [
+        {
+          "Rule": "cover_quality",
+          "Severity": "warn",
+          "Message": "cover is 1x1 px, below 500 px on its shortest edge",
+          "Field": "cover",
+          "Fixable": false,
+          "Hint": "use a larger digital cover if one exists; zentag never upscales"
+        },
+        {
+          "Rule": "lossy_container",
+          "Severity": "upgradable",
+          "Message": "container \"\" with codec \"MP3\" should be M4B",
+          "Fixable": false,
+          "Hint": "RULES §6: non-M4B releases in the lossy slot are upgradable"
+        }
+      ]
+    },
+    {
+      "input": "$TMP/in/Split",
+      "status": "planned",
+      "error": "transform: $TMP/in/Split (2 parts) is a split M4B; pass --merge to join the parts losslessly into one M4B",
+      "output_dir": "$TMP/out/Jane Doe - Split Book (2020) ENG {Joe Reader} [WEB] M4B AAC 64kbps",
+      "plan": {
+        "root": "Jane Doe - Split Book (2020) ENG {Joe Reader} [WEB] M4B AAC 64kbps",
+        "layout": "multi",
+        "files": [
+          {
+            "path": "1. Chapter 1 - Split Book (2020).m4b",
+            "sources": [
+              "$TMP/in/Split/part1.m4b"
+            ]
+          },
+          {
+            "path": "2. Chapter 2 - Split Book (2020).m4b",
+            "sources": [
+              "$TMP/in/Split/part2.m4b"
+            ]
+          }
+        ],
+        "cover_embedded": true
+      },
+      "tags": [
+        {
+          "field": "author",
+          "key": "©ART",
+          "value": "Jane Doe",
+          "required": true
+        },
+        {
+          "field": "author",
+          "key": "aART",
+          "value": "Jane Doe"
+        },
+        {
+          "field": "title",
+          "key": "©nam",
+          "value": "Split Book",
+          "required": true
+        },
+        {
+          "field": "title",
+          "key": "©alb",
+          "value": "Split Book"
+        },
+        {
+          "field": "year",
+          "key": "©day",
+          "value": "2020",
+          "required": true
+        },
+        {
+          "field": "year",
+          "key": "----:com.apple.iTunes:YEAR",
+          "value": "2020"
+        },
+        {
+          "field": "narrator",
+          "key": "©wrt",
+          "value": "Joe Reader",
+          "required": true
+        },
+        {
+          "field": "narrator",
+          "key": "©nrt",
+          "value": "Joe Reader"
+        },
+        {
+          "field": "asin",
+          "key": "----:com.apple.iTunes:ASIN",
+          "value": "B000000001"
+        },
+        {
+          "field": "zentag",
+          "key": "----:com.apple.iTunes:ZENTAG",
+          "value": "dev"
+        },
+        {
+          "field": "cover",
+          "key": "covr",
+          "value": "image/png, 72 bytes",
+          "required": true
+        },
+        {
+          "field": "language",
+          "key": "mdhd",
+          "value": "eng",
+          "required": true
+        }
+      ],
+      "normalise": [
+        {
+          "file": "$TMP/in/Split/part1.m4b"
+        },
+        {
+          "file": "$TMP/in/Split/part2.m4b"
+        }
+      ],
+      "violations": [
+        {
+          "Rule": "cover_quality",
+          "Severity": "warn",
+          "Message": "cover is 1x1 px, below 500 px on its shortest edge",
+          "Field": "cover",
+          "Fixable": false,
+          "Hint": "use a larger digital cover if one exists; zentag never upscales"
+        },
+        {
+          "Rule": "chapters",
+          "Severity": "warn",
+          "Message": "track \"$TMP/in/Split/part1.m4b\" has no chapters",
+          "Fixable": false,
+          "Hint": "RULES §9: chapters are required if the retail source had them"
+        },
+        {
+          "Rule": "chapters",
+          "Severity": "warn",
+          "Message": "track \"$TMP/in/Split/part2.m4b\" has no chapters",
+          "Fixable": false,
+          "Hint": "RULES §9: chapters are required if the retail source had them"
+        },
+        {
+          "Rule": "m4b_split_file",
+          "Severity": "trumpable",
+          "Message": "M4B uploads should be single files or disc releases with proper disc naming (e.g., \"Disc 1.m4b\", \"Disc 2.m4b\")",
+          "Fixable": true,
+          "Hint": "zentag transform --merge joins split M4B parts losslessly"
+        }
+      ]
+    }
+  ]
+}

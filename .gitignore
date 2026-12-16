@@ -16,3 +16,8 @@ cover.html
 Thumbs.db
 Desktop.ini
 .DS_Store
+# overhaul: small committed fixtures under any testdata/ directory
+!**/testdata/**/*.m4b
+!**/testdata/**/*.m4a
+!**/testdata/**/*.mp3
+!**/testdata/**/*.flac
