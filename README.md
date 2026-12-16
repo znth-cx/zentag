@@ -1,6 +1,6 @@
 # zentag
 
-Renames, retags and checks audiobooks (M4B, MP3, FLAC) against RULES, and organizes and tags ebooks (EPUB, PDF, MOBI, AZW3, DJVU).
+Renames, retags and checks audiobooks (M4B, MP3, FLAC) against RULES.
 
 > **You are responsible for metadata correctness.** zentag suggests metadata from the files' own tags and external sources. Fix anything wrong in the edit form; a wrong suggestion is not zentag's fault.
 
@@ -10,7 +10,6 @@ Install these and put them on your `PATH`, or set their paths in the config:
 
 - [`ffmpeg`](https://ffmpeg.org/) and `ffprobe`, 6.0 or newer recommended. They read chapters, remux M4B files that cannot be tagged in place, merge split M4B parts, repair FLAC MD5s and run the `--deep` checks. They never write tags.
 - [`mediainfo`](https://mediaarea.net/en/MediaInfo) CLI (not the GUI), 25.07 or newer. It confirms written tags are visible (RULES §4) and reports codec and bitrate. Older versions cannot see embedded covers.
-- [`ebook-meta`](https://calibre-ebook.com/) from calibre, only for the `ebook` command.
 
 TagLib is built into the binary; `flac` and `metaflac` are not needed. Run `zentag doctor` to check your setup.
 
@@ -38,11 +37,10 @@ zentag info <output_dir>/<item>     # torrent title and MediaInfo text for the u
 
 | Command | What it does |
 |---|---|
-| `zentag doctor` | Checks ffmpeg/ffprobe (6.0+ recommended), MediaInfo (25.07+ required), `ebook-meta` (optional), the built-in TagLib engine and free space in `output_dir`. Exits nonzero if something required is missing. |
+| `zentag doctor` | Checks ffmpeg/ffprobe (6.0+ recommended), MediaInfo (25.07+ required), the built-in TagLib engine and free space in `output_dir`. Exits nonzero if something required is missing. |
 | `zentag check <path>...` | Reports RULES violations. Never writes. |
 | `zentag transform <path>...` | Gathers metadata, lets you review it, and writes a RULES-compliant copy to `output_dir`. Never modifies the source. |
 | `zentag info <path>` | Prints the torrent title (the item folder's name) and the MediaInfo text of the first audio file, ready to paste (RULES §7). "Complete name" is cut to the file name so it does not reveal your folders. Warns if the tags give a different RULES §3 name. |
-| `zentag ebook [path]` | Names, organizes and tags one ebook. |
 | `zentag completion <shell>` | Prints a shell completion script (`bash`, `zsh`, `fish`, `powershell`). |
 | `zentag help [command]` | Help for any command; every command also takes `-h`/`--help`. |
 
@@ -111,39 +109,14 @@ Multi-value fields are written `;`-separated (RULES §4).
 
 **Sessions.** Choices and edits are saved per item in `session_dir`, so an interrupted run resumes where it stopped. A session is ignored, with a warning, if the item's audio changed since. An interrupted write leaves nothing in `output_dir`; the next run removes the half-written staging folder.
 
-### ebook
-
-```
-zentag ebook ./book.epub --author "Patrick Rothfuss" --isbn 9780756404741
-```
-
-Reads the ebook's metadata with `ebook-meta`, merges your flags, opens an edit form on a terminal, then copies the file into `output_dir` and tags the copy:
-
-```
-Author - Title [LANG FORMAT]/
-  Author - Title (Year) [LANG FORMAT ISBN].epub
-```
-
-A series becomes `Author - Series - Title [...]` with `Series #Part` in the file name. EPUB, PDF, MOBI and AZW3 are tagged; DJVU is only renamed.
-
-| Flag | What it does |
-|---|---|
-| `--author`, `--publisher` | Comma-separated, primary first; `\,` keeps a comma in a name. |
-| `--title`, `--year`, `--series`, `--series-part`, `--language` (ISO 639-3), `--description` | Set that field. |
-| `--tags` | Comma-separated tags/genres. |
-| `--isbn` | Required unless `--retail` is set. |
-| `--asin` | Identifier for retail releases. |
-| `--retail` | Unmodified digital retail release (ASIN allowed instead of ISBN). Naming only. |
-| `--edition` | Edition; omit for a first edition. Naming only. |
-
 ## Configuration
 
 zentag reads `zentag.yaml` from the current folder, then `<user config dir>/zentag/`, or the file given with `--config`. Missing keys take their defaults.
 
 | Key | Default | What it does |
 |---|---|---|
-| `ffmpeg_path`, `ffprobe_path`, `mediainfo_path`, `ebook_meta_path` | the tool name | Tool locations: a name on `PATH` or a full path. |
-| `output_dir` | `./zentag-output` | Where transform and ebook write. |
+| `ffmpeg_path`, `ffprobe_path`, `mediainfo_path` | the tool name | Tool locations: a name on `PATH` or a full path. |
+| `output_dir` | `./zentag-output` | Where transform writes. |
 | `session_dir` | `<user config dir>/zentag/sessions` | Saved transform sessions. |
 | `m4b_chapter_writer` | `taglib` | `taglib` writes chapters, language and tags in one save; `ffmpeg` has a remux write the chapter track and language first. Dolby audio always uses `taglib`. |
 | `embed_cover_multifile` | `false` | Also embed the cover in each MP3/FLAC file, replacing existing pictures. By default the cover is only written as `cover.jpg` (RULES §8). |
@@ -201,7 +174,7 @@ Passing check does not prove an upload is compliant. Check these yourself:
 
 ## Build
 
-Requires Go 1.26.6+. No C toolchain: the binary is pure Go (`CGO_ENABLED=0`) and TagLib runs as embedded WebAssembly.
+Requires Go 1.26.12+. No C toolchain: the binary is pure Go (`CGO_ENABLED=0`) and TagLib runs as embedded WebAssembly.
 
 ```
 go build -o zentag ./cmd/cli/
@@ -249,4 +222,4 @@ That binary loads the wasm from that path instead of the embedded copy.
 | MIT and Apache-2.0 | `go.yaml.in/yaml/v3` |
 | MIT | `github.com/barbashov/iso639-3`, `github.com/hbollon/go-edlib`, `github.com/spf13/viper`, `github.com/spf13/cast`, `github.com/subosito/gotenv`, `github.com/sagikazarmark/locafero`, `github.com/sourcegraph/conc`, `github.com/go-viper/mapstructure/v2`, `github.com/pelletier/go-toml/v2`, `github.com/mitchellh/hashstructure/v2`, `github.com/dustin/go-humanize`, `github.com/charmbracelet/bubbles`, `github.com/charmbracelet/bubbletea`, `github.com/charmbracelet/colorprofile`, `github.com/charmbracelet/huh`, `github.com/charmbracelet/huh/spinner`, `github.com/charmbracelet/lipgloss`, `github.com/charmbracelet/x/ansi`, `github.com/charmbracelet/x/cellbuf`, `github.com/charmbracelet/x/exp/strings`, `github.com/charmbracelet/x/term`, `github.com/catppuccin/go`, `github.com/clipperhouse/displaywidth`, `github.com/clipperhouse/stringish`, `github.com/clipperhouse/uax29/v2`, `github.com/aymanbagabas/go-osc52/v2`, `github.com/erikgeiser/coninput`, `github.com/lucasb-eyer/go-colorful`, `github.com/mattn/go-isatty`, `github.com/mattn/go-localereader`, `github.com/mattn/go-runewidth`, `github.com/muesli/ansi`, `github.com/muesli/cancelreader`, `github.com/muesli/termenv`, `github.com/rivo/uniseg`, `github.com/xo/terminfo` |
 
-The external tools (ffmpeg, MediaInfo, calibre) are separate programs under their own licences; zentag runs them but does not include them.
+The external tools (ffmpeg, MediaInfo) are separate programs under their own licences; zentag runs them but does not include them.

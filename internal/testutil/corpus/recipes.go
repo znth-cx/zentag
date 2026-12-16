@@ -294,7 +294,7 @@ var recipes = []recipe{
 		}
 		return nil
 	}},
-	{id: "E13", rev: 3, summary: "multi-file MP3 CBR 64k, ID3v1 + APE + ID3v2.3 junk, embedded APIC", build: func(g *gen) error {
+	{id: "E13", rev: 4, summary: "multi-file MP3 CBR 64k, ID3v1 + APE + ID3v2.3 junk, embedded APIC", build: func(g *gen) error {
 		b := baseBook()
 		g.it.Kind, g.it.Book, g.it.Input = "mp3", b, "E13 input"
 		if err := g.mkdir(g.it.Input); err != nil {
@@ -617,15 +617,21 @@ func (g *gen) encodeMP3(s mp3Spec) error {
 	return g.ff(append(append(args, bitexact...), "-f", "mp3", s.out)...)
 }
 
-// apeScript adds a junk COMM frame (ffmpeg writes "comment" as TXXX) keeping
-// ID3v2.3 and ID3v1, then appends an APEv2 tag (mutagen keeps ID3v1 last).
+// apeScript adds a junk COMM frame keeping ID3v2.3 and ID3v1, then appends an
+// APEv2 tag (mutagen keeps ID3v1 last). ffmpeg up to 9.0 writes "comment" as
+// TXXX:comment, 9.1 as an undescribed COMM; the script normalises both to
+// TXXX:comment plus one COMM so the input does not depend on the ffmpeg version.
 // transform replaces the COMM (zentag's description location), keeps the
 // TXXX:comment, TENC and APIC frames, and strips ID3v1 and APE.
 const apeScript = `
 import sys
 from mutagen.apev2 import APEv2
-from mutagen.id3 import ID3, COMM
+from mutagen.id3 import ID3, COMM, TXXX
 id3 = ID3(sys.argv[1])
+for k in [k for k in id3 if k.startswith("COMM:") and id3[k].desc == ""]:
+    del id3[k]
+if "TXXX:comment" not in id3:
+    id3.add(TXXX(encoding=3, desc="comment", text=["Ripped by X"]))
 id3.add(COMM(encoding=3, lang="eng", desc="", text=["Ripped by X"]))
 id3.save(sys.argv[1], v1=1, v2_version=3)
 t = APEv2()

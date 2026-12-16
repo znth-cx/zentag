@@ -91,7 +91,6 @@ func runDoctor(ctx context.Context) []doctorCheck {
 		checkFFTool(ctx, "ffmpeg", cfg.FFmpegPath),
 		checkFFTool(ctx, "ffprobe", cfg.FFprobePath),
 		checkMediaInfo(ctx, cfg.MediaInfoPath),
-		checkEbookMeta(ctx, cfg.EbookMetaPath),
 		checkTagLib(),
 		checkOutputSpace(cfg.OutputDir),
 	}
@@ -148,18 +147,6 @@ func checkMediaInfo(ctx context.Context, bin string) doctorCheck {
 		c.Status = doctorFail
 		c.Detail += fmt.Sprintf("; %d.%02d or newer is required to check cover visibility (RULES §4/§8)", mediainfoCoverMajor, mediainfoCoverMinor)
 	}
-	return c
-}
-
-// checkEbookMeta is optional: only `zentag ebook` uses calibre's ebook-meta.
-func checkEbookMeta(ctx context.Context, bin string) doctorCheck {
-	c := doctorCheck{Name: "ebook-meta"}
-	out, err := runTool(ctx, bin, "--version")
-	if err != nil && len(out) == 0 {
-		c.Status, c.Detail = doctorWarn, fmt.Sprintf("not found at %q; only `zentag ebook` needs it", bin)
-		return c
-	}
-	c.Detail = firstLine(out)
 	return c
 }
 

@@ -38,7 +38,6 @@ func TestDoctor_ToolVersions(t *testing.T) {
 	assert.Equal(t, doctorFail, checkFFTool(ctx, "ffmpeg", "missing").Status)
 	assert.Equal(t, doctorOK, checkMediaInfo(ctx, "mediainfo").Status)
 	assert.Equal(t, doctorFail, checkMediaInfo(ctx, "oldmi").Status, "MediaInfo >= 25.07 is required for cover visibility")
-	assert.Equal(t, doctorWarn, checkEbookMeta(ctx, "missing").Status, "ebook-meta is optional")
 }
 
 // The embedded TagLib writes a tag into a generated file and reads it back.
