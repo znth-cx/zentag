@@ -19,10 +19,10 @@ go build -ldflags="-X 'github.com/znth-cx/zentag/internal/taglib.binaryPath=/pat
 `build/build.sh` rewrites the lines below on every rebuild; `TestWasmProvenance` checks the sha256 against the
 embedded file.
 
-- TagLib commit: `d9dd3e8abfe88b3ab46e3b5b3099075f6a5bb435`
+- TagLib commit: `639b1f1ba33937bb5a42474a2fdbd9a4a152eeb8`
 - TagLib source: https://github.com/znth-cx/taglib-zentag branch `zentag`, cloned as `../taglib-zentag` (git archive snapshot of the commit, never the working tree), utfcpp 4.2.0 @ `2d8e20b`
-- wasm sha256: `c64fade57d121f02ac213b31f540d8af8216835fac51a44e0cc60e5b167e938b`
-- wasm size: 731867 bytes
+- wasm sha256: `d421cf1e21444de75c8f90cc4c2b90dfa5644b5417a460f2149f41a7b88ab57d`
+- wasm size: 731870 bytes
 - clang: clang version 20.1.8 (https://github.com/llvm/llvm-project 87f0227cb60147a26a1eeb4fb06e3b505e9c7261)
 - wasm-opt: wasm-opt version 124 (version_124)
 - wazero: v1.12.0 (direct requirement in go.mod; go-taglib v0.15.0 pins the pseudo-version `v1.11.1-0.20260428013916-2bbd517b7633`)

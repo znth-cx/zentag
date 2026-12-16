@@ -199,7 +199,7 @@ zentag is BSD-2-Clause ([LICENSE.md](LICENSE.md)). The binary includes the compo
 
 | Component | Licence | Where |
 |---|---|---|
-| [TagLib](https://taglib.org/), [zentag fork](https://github.com/znth-cx/taglib-zentag), branch `zentag` | LGPL-2.1 or MPL-1.1 (dual) | commit recorded in [UPSTREAM.md](internal/taglib/UPSTREAM.md) (currently `d9dd3e8a`), built with wasi-sdk 27 and binaryen 124 |
+| [TagLib](https://taglib.org/), [zentag fork](https://github.com/znth-cx/taglib-zentag), branch `zentag` | LGPL-2.1 or MPL-1.1 (dual) | commit recorded in [UPSTREAM.md](internal/taglib/UPSTREAM.md) (currently `639b1f1b`), built with wasi-sdk 27 and binaryen 124 |
 | zentag/go-taglib shim | LGPL-2.1 | [internal/taglib/shim](internal/taglib/shim) |
 | [utfcpp](https://github.com/nemtrif/utfcpp) 4.2.0 | BSL-1.0 | compiled into the wasm |
 | [wasi-libc](https://github.com/WebAssembly/wasi-libc) (from wasi-sdk 27) | MIT / Apache-2.0 (with parts under BSD-2-Clause, BSD-3-Clause and CC0) | compiled into the wasm |
